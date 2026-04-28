@@ -1,0 +1,22 @@
+# Secrets
+NeuroBridgeApp/.env
+
+# Dependencies
+NeuroBridgeApp/node_modules/
+
+# Generated / ephemeral
+pipeline_output.json
+
+# React Native build artifacts
+NeuroBridgeApp/android/.gradle/
+NeuroBridgeApp/android/app/build/
+NeuroBridgeApp/android/build/
+NeuroBridgeApp/ios/Pods/
+NeuroBridgeApp/ios/build/
+NeuroBridgeApp/DerivedData/
+NeuroBridgeApp/**/.xcode.env.local
+NeuroBridgeApp/coverage/
+
+# OS
+.DS_Store
+Thumbs.db
