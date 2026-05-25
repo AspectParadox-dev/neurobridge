@@ -1,0 +1,67 @@
+[
+  {
+    "image": "scene_cafeteria.jpg",
+    "mode": "scene",
+    "question": "What is happening around me right now?",
+    "advice": "You are in a busy cafeteria; food counters are visible ahead on the right.",
+    "urgency": "low",
+    "followup": "Do you need to find a seat or food?",
+    "spokenText": "You are in a busy cafeteria; food counters are visible ahead on the right.",
+    "rate": 1,
+    "durationMs": 8783,
+    "followupSpoken": true,
+    "followupText": "Do you need to find a seat or food?"
+  },
+  {
+    "image": "scene_market.jpg",
+    "mode": "scene",
+    "question": "What is happening around me right now?",
+    "advice": "You're outside a Netto market hall; the entrance with steps is ahead.",
+    "urgency": "low",
+    "followup": "Do you want to go inside?",
+    "spokenText": "You're outside a Netto market hall; the entrance with steps is ahead.",
+    "rate": 1,
+    "durationMs": 7877,
+    "followupSpoken": true,
+    "followupText": "Do you want to go inside?"
+  },
+  {
+    "image": "social_anxious.jpg",
+    "mode": "social",
+    "question": "How does this person seem to you?",
+    "advice": "Head is bowed low — this person may be upset or overwhelmed.",
+    "urgency": "high",
+    "followup": "Are you okay? Do you need anything?",
+    "spokenText": "Important: Head is bowed low — this person may be upset or overwhelmed.",
+    "rate": 1.3,
+    "durationMs": 6018,
+    "followupSpoken": true,
+    "followupText": "Are you okay? Do you need anything?"
+  },
+  {
+    "image": "social_frustrated.jpg",
+    "mode": "social",
+    "question": "How does this person seem to you?",
+    "advice": "He looks relaxed and happy — his smile is warm and genuine.",
+    "urgency": "low",
+    "followup": "How's your day going so far?",
+    "spokenText": "He looks relaxed and happy — his smile is warm and genuine.",
+    "rate": 1,
+    "durationMs": 7235,
+    "followupSpoken": true,
+    "followupText": "How's your day going so far?"
+  },
+  {
+    "image": "social_smiling.jpg",
+    "mode": "social",
+    "question": "How does this person seem to you?",
+    "advice": "This person looks happy and relaxed — a great time to chat.",
+    "urgency": "low",
+    "followup": "What are you up to today?",
+    "spokenText": "This person looks happy and relaxed — a great time to chat.",
+    "rate": 1,
+    "durationMs": 6711,
+    "followupSpoken": true,
+    "followupText": "What are you up to today?"
+  }
+]

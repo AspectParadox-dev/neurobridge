@@ -20,6 +20,7 @@ import WhisperSTTService from '../services/WhisperSTTService';
 import BluetoothAudioManager from '../services/BluetoothAudioManager';
 import ClaudeService from '../llm/ClaudeService';
 import TTSService from '../services/TTSService';
+import NeuroBridgeAgent from '../agents/NeuroBridgeAgent';
 import { USE_MOCK_DEVICE, LATENCY_WARN_MS } from '../config';
 
 const DEFAULT_RECORDING_DURATION_MS = 5_000;
@@ -60,16 +61,21 @@ class NeuroBridgePipeline {
   /**
    * Runs one full capture + LLM cycle.
    *
-   * Phase 1: capture frame + record audio → transcribe (concurrent start)
+   * Phase 1: capture frame + (optionally) record audio → transcribe
    * Phase 2: query Claude with frame + transcription → parse JSON advice
+   * Phase 3: speak advice via TTS
    *
    * @param {object}  options
    * @param {number}  options.recordingDuration  - Audio recording window in ms (default: 5 000)
    * @param {string}  options.mockTranscription  - Override transcription text in mock mode
+   * @param {string}  options.mode               - 'scene' (default) or 'social'
+   * @param {boolean} options.proactive          - When true, skips audio recording entirely.
+   *                                               Claude infers what to say from the scene alone.
+   *                                               transcription will be null in the return value.
    *
    * @returns {Promise<{
    *   frame: object,
-   *   transcription: string,
+   *   transcription: string|null,
    *   advice: string,
    *   urgency: 'low'|'medium'|'high',
    *   followup: string,
@@ -80,33 +86,53 @@ class NeuroBridgePipeline {
     recordingDuration = DEFAULT_RECORDING_DURATION_MS,
     mockTranscription,
     mode = 'scene',
+    proactive = false,
+    agentMode = false,
   } = {}) {
     if (!this.isRunning) {
       throw new Error('Pipeline not started. Call start() first.');
     }
 
-    console.log('[Pipeline] Cycle triggered.');
+    console.log(`[Pipeline] Cycle triggered — ${proactive ? 'proactive' : 'Q&A'} mode.`);
     const t0 = Date.now();
 
     // ── Phase 1: Capture + STT ────────────────────────────────────────────────
 
+    // In proactive mode the frame is captured but audio recording is skipped —
+    // Claude receives only the visual input and decides what to say on its own.
     const [frame] = await Promise.all([
       DATSDKManager.captureFrame(),
-      BluetoothAudioManager.startRecording(),
+      proactive ? Promise.resolve() : BluetoothAudioManager.startRecording(),
     ]);
 
-    await this._delay(recordingDuration);
-    const audioPath = await BluetoothAudioManager.stopRecording();
-
-    const transcription = USE_MOCK_DEVICE
-      ? await WhisperSTTService.transcribeMock(mockTranscription)
-      : await WhisperSTTService.transcribe(audioPath);
+    let transcription = null;
+    if (!proactive) {
+      await this._delay(recordingDuration);
+      const audioPath = await BluetoothAudioManager.stopRecording();
+      transcription = USE_MOCK_DEVICE
+        ? await WhisperSTTService.transcribeMock(mockTranscription)
+        : await WhisperSTTService.transcribe(audioPath);
+    }
 
     const t1 = Date.now();
     console.log(`[Pipeline] Phase 1 complete in ${t1 - t0} ms.`);
 
-    // ── Phase 2: LLM ──────────────────────────────────────────────────────────
+    // ── Phase 2 + 3: Agent or direct pipeline ────────────────────────────────
 
+    // agentMode: RouterAgent auto-detects scene vs social, NeurotypicalityMetric
+    // scores the response, then TTS speaks — all orchestrated by NeuroBridgeAgent.
+    if (agentMode) {
+      const agentResult = await NeuroBridgeAgent.run({ frame, transcription });
+      const elapsed = Date.now() - t0;
+      if (elapsed > LATENCY_WARN_MS) {
+        console.warn(`[Pipeline] End-to-end took ${elapsed} ms — exceeded ${LATENCY_WARN_MS} ms budget.`);
+      } else {
+        console.log(`[Pipeline] Agent cycle complete in ${elapsed} ms.`);
+      }
+      return agentResult;
+    }
+
+    // Standard pipeline: caller specifies mode explicitly.
     const { advice, urgency, followup } = await ClaudeService.query({ frame, transcription, mode });
 
     const elapsed = Date.now() - t0;

@@ -6,6 +6,7 @@
  * Input:  { frame, transcription, mode }
  *   mode: 'scene'  — general environment awareness (default)
  *   mode: 'social' — facial expression reading and social guidance
+ *   transcription  — optional; omit for proactive (no-question) mode
  *
  * Output: Anthropic Messages API request body (ready to POST)
  *
@@ -16,43 +17,45 @@
 import { LLM_MODEL } from '../config';
 
 const SCENE_SYSTEM_PROMPT = `You are an assistive AI for neurodivergent users. \
-Your role is to provide calm, clear, and grounded real-time support based on what the user sees and hears around them.
+Your role is to provide calm, clear, grounded real-time support based on what the user sees around them.
 
 Rules:
 - Always respond with valid JSON only — no prose, no markdown, no explanation outside the JSON.
-- Keep "advice" short: 1–2 calm, concrete sentences. Never use jargon or abstract language.
-- Set "urgency" based on how quickly the user needs to act: low = no rush, medium = soon, high = right now.
-- Set "followup" to a natural next question the user could speak aloud to continue the conversation. Keep it short.
-- If the scene is calm and no action is needed, say so reassuringly.
+- Keep "advice" to 1 sentence, under 15 words. Be direct and concrete. No jargon.
+- If no user question is included, proactively identify the single most useful thing the user should know right now.
+- Set "urgency": low = no rush, medium = pay attention soon, high = act right now.
+- Set "followup" to a short question the user could speak next — under 10 words.
+- If the scene is calm and safe, say so briefly.
 
 Output schema (strictly enforce):
 {
-  "advice": "string — what the user hears via text-to-speech",
+  "advice": "string — 1 sentence, under 15 words",
   "urgency": "low | medium | high",
-  "followup": "string — suggested next spoken question"
+  "followup": "string — under 10 words"
 }`;
 
 const SOCIAL_SYSTEM_PROMPT = `You are an assistive AI for neurodivergent users. \
-Your role is to help the user understand the emotional state and intent of the person they are looking at — calmly and clearly, in real time.
+Your role is to help the user understand the emotional state of the person they are looking at — calmly and concisely, in real time.
 
 Rules:
 - Always respond with valid JSON only — no prose, no markdown, no explanation outside the JSON.
-- Look at the person's facial expression and body language. Describe what emotion or mood they appear to be showing. Keep "advice" to 1–2 calm, concrete sentences. Never use jargon.
-- Set "urgency": low = the person seems calm or positive; medium = they may need something or seem uneasy; high = they appear distressed or a tense situation may be developing.
-- Set "followup" to a short, natural question the user could speak aloud to continue the conversation.
-- If there is no person clearly visible, say so reassuringly and suggest the user reposition.
+- Keep "advice" to 1 sentence, under 15 words. Describe what you see clearly. No jargon.
+- If no user question is included, proactively read the person's expression and give the most useful social guidance right now.
+- Set "urgency": low = calm or positive; medium = uneasy or may need something; high = distressed or tense situation developing.
+- Set "followup" to a short question the user could speak next — under 10 words.
+- If no person is clearly visible, say so briefly and suggest repositioning.
 
 Output schema (strictly enforce):
 {
-  "advice": "string — what the user hears via text-to-speech",
+  "advice": "string — 1 sentence, under 15 words",
   "urgency": "low | medium | high",
-  "followup": "string — suggested next spoken question"
+  "followup": "string — under 10 words"
 }`;
 
 const MOCK_SCENE_DESCRIPTION = '[Scene: Indoor environment, clear pathways, no immediate hazards visible. Mock camera — no real image available.]';
 const MOCK_SOCIAL_SCENE_DESCRIPTION = '[Scene: Indoor environment. A person is standing nearby facing the camera. Their facial expression and body language are visible. Mock camera — no real image available.]';
 
-const MAX_TOKENS = 256;
+const MAX_TOKENS = 150;
 
 class PromptBuilder {
   /**
@@ -61,14 +64,14 @@ class PromptBuilder {
    * @param {object} phase1Output
    * @param {object} phase1Output.frame         - Frame object from DATSDKManager.captureFrame()
    * @param {string} phase1Output.frame.base64  - Base64-encoded JPEG image
-   * @param {string} phase1Output.transcription - Transcribed user question from WhisperSTTService
+   * @param {string} [phase1Output.transcription] - Transcribed user question. Omit for proactive mode
+   *                                               (Claude infers what to say from the scene alone).
    * @param {string} [phase1Output.mode]        - 'scene' (default) or 'social'
    *
    * @returns {object} Request body for POST /v1/messages
    */
   build({ frame, transcription, mode = 'scene' }) {
     if (!frame?.base64) throw new Error('PromptBuilder: frame.base64 is required.');
-    if (!transcription?.trim()) throw new Error('PromptBuilder: transcription is required.');
 
     const systemPrompt = mode === 'social' ? SOCIAL_SYSTEM_PROMPT : SCENE_SYSTEM_PROMPT;
 
@@ -88,6 +91,13 @@ class PromptBuilder {
           },
         };
 
+    // In proactive mode transcription is absent — only the visual input is sent.
+    // The system prompt instructs Claude to assess the scene without a question.
+    const content = [visualInput];
+    if (transcription?.trim()) {
+      content.push({ type: 'text', text: transcription.trim() });
+    }
+
     return {
       model: LLM_MODEL,
       max_tokens: MAX_TOKENS,
@@ -95,13 +105,7 @@ class PromptBuilder {
       messages: [
         {
           role: 'user',
-          content: [
-            visualInput,
-            {
-              type: 'text',
-              text: transcription.trim(),
-            },
-          ],
+          content,
         },
       ],
     };

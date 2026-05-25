@@ -101,10 +101,11 @@ describe('PromptBuilder', () => {
     ).toThrow('frame.base64 is required');
   });
 
-  test('throws if transcription is empty', () => {
-    expect(() =>
-      PromptBuilder.build({ frame: MOCK_FRAME, transcription: '   ' })
-    ).toThrow('transcription is required');
+  test('omits transcription block when transcription is empty (proactive mode)', () => {
+    const body = PromptBuilder.build({ frame: MOCK_FRAME, transcription: '   ' });
+    // Only the scene description block — no transcription text block added
+    expect(body.messages[0].content).toHaveLength(1);
+    expect(body.messages[0].content[0].text).toMatch(/\[Scene:/);
   });
 
   test('system prompt instructs JSON-only output', () => {

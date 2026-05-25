@@ -32,22 +32,22 @@ const BASE_BACKOFF_MS = 1_000;
 // Scene mode mocks — general environment awareness
 const MOCK_SCENE_RESPONSES = [
   {
-    advice: "The area in front of you looks clear. You can move forward safely.",
+    advice: "The area ahead is clear. Move forward safely.",
     urgency: 'low',
     followup: 'What else do you want me to check?',
   },
   {
-    advice: "There are several people nearby. The space feels busy but manageable.",
+    advice: "The space is busy but manageable.",
     urgency: 'medium',
     followup: 'Do you want me to find a quieter route?',
   },
   {
-    advice: "I can see a sign directly ahead. Would you like me to read it for you?",
+    advice: "There is a sign directly ahead.",
     urgency: 'low',
     followup: 'Should I read the sign?',
   },
   {
-    advice: "The path ahead is blocked. You may need to turn around.",
+    advice: "The path ahead is blocked.",
     urgency: 'high',
     followup: 'Do you want directions to go around?',
   },
@@ -57,33 +57,33 @@ const MOCK_SCENE_RESPONSES = [
 const MOCK_EXPRESSION_RESPONSES = [
   {
     // Friendly, open — no action needed
-    advice: "The person in front of you looks relaxed and friendly. Their expression is open and their posture is calm.",
+    advice: "The person looks relaxed and friendly.",
     urgency: 'low',
-    followup: 'Would you like me to help you start the conversation?',
+    followup: 'Would you like help starting the conversation?',
   },
   {
     // Confused — may need a gentle check-in
-    advice: "The person looks a little confused right now. They may need a moment, or they might welcome a gentle question.",
+    advice: "The person looks a little confused.",
     urgency: 'medium',
     followup: 'Do you want me to suggest what to say?',
   },
   {
     // Frustrated or tense — give space
-    advice: "The person appears tense — their jaw is tight and their brow is furrowed. It may be worth giving them some space.",
+    advice: "The person appears tense. Give them some space.",
     urgency: 'medium',
-    followup: 'Should I help you find a calm way to check in with them?',
+    followup: 'Should I help you check in with them?',
   },
   {
     // Sad or withdrawn — soft approach
-    advice: "The person seems quiet and withdrawn. They may be feeling sad or tired. A gentle, soft tone would suit this moment.",
+    advice: "The person seems sad and withdrawn.",
     urgency: 'low',
     followup: 'Would you like me to suggest something kind to say?',
   },
   {
     // Visibly stressed or overwhelmed — act now
-    advice: "The person looks quite stressed or overwhelmed. Their expression is strained and they may need support.",
+    advice: "The person looks quite stressed and overwhelmed.",
     urgency: 'high',
-    followup: 'Do you want me to help you ask if they are okay?',
+    followup: 'Should I help you check if they are okay?',
   },
 ];
 
