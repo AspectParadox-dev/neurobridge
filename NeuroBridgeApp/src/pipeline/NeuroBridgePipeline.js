@@ -135,6 +135,12 @@ class NeuroBridgePipeline {
     // Standard pipeline: caller specifies mode explicitly.
     const { advice, urgency, followup } = await ClaudeService.query({ frame, transcription, mode });
 
+    // ── Phase 3: TTS ──────────────────────────────────────────────────────────
+
+    const ttsResult = await TTSService.speak({ advice, urgency, followup });
+    console.log(`[Pipeline] Phase 3 TTS complete. Rate=${ttsResult.rate}, Duration=${ttsResult.durationMs}ms`);
+
+    // Latency check after TTS so the full end-to-end cycle (capture → LLM → speech) is measured.
     const elapsed = Date.now() - t0;
     if (elapsed > LATENCY_WARN_MS) {
       console.warn(`[Pipeline] End-to-end took ${elapsed} ms — exceeded ${LATENCY_WARN_MS} ms budget.`);
@@ -142,18 +148,18 @@ class NeuroBridgePipeline {
       console.log(`[Pipeline] Cycle complete in ${elapsed} ms.`);
     }
 
-    // ── Phase 3: TTS ──────────────────────────────────────────────────────────
-
-    const ttsResult = await TTSService.speak({ advice, urgency, followup });
-    console.log(`[Pipeline] Phase 3 TTS complete. Rate=${ttsResult.rate}, Duration=${ttsResult.durationMs}ms`);
-
     return { frame, transcription, advice, urgency, followup, ttsResult };
   }
 
   /**
    * Tears down the pipeline.
+   * Safe to call even if start() was never called or failed mid-way.
    */
   async stop() {
+    if (!this.isRunning) {
+      console.log('[Pipeline] stop() called but pipeline was not running — no-op.');
+      return;
+    }
     await DATSDKManager.stopVideoStream();
     this.isRunning = false;
     console.log('[Pipeline] Stopped.');

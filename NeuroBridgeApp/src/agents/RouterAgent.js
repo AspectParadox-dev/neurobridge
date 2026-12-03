@@ -48,7 +48,10 @@ class RouterAgent {
     if (USE_MOCK_LLM) {
       return this._mockClassify(transcription);
     }
-    return this._realClassify(transcription);
+    // Pass the frame through so _realClassify can include the image when
+    // there's no transcription (proactive mode) — without the frame, Claude
+    // has no way to tell if a person is visible and always defaults to 'scene'.
+    return this._realClassify(transcription, frame);
   }
 
   // ─── Mock ─────────────────────────────────────────────────────────────────
@@ -66,20 +69,37 @@ class RouterAgent {
 
   // ─── Real API ─────────────────────────────────────────────────────────────
 
-  async _realClassify(transcription) {
+  async _realClassify(transcription, frame) {
     if (!ANTHROPIC_API_KEY) {
       throw new Error('ANTHROPIC_API_KEY is not set.');
     }
 
-    const userText = transcription?.trim()
-      ? `User question: "${transcription.trim()}"`
-      : 'No user question — proactive mode.';
+    // Build the message content array.
+    // In proactive mode (no transcription) include the frame image so Claude can
+    // actually see whether a person is present — without it, the router has no
+    // visual context and will always default to 'scene'.
+    const content = [];
+
+    if (!transcription?.trim() && frame?.base64) {
+      // Proactive mode: attach the camera frame as the primary input.
+      // Mock frames (isMock=true) use a text description instead since the
+      // synthetic 1×1 JPEG is rejected by the vision API.
+      if (frame.isMock) {
+        content.push({ type: 'text', text: '[Scene: indoor environment with a person visible nearby. Mock camera.]' });
+      } else {
+        content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: frame.base64 } });
+      }
+      content.push({ type: 'text', text: 'No user question — proactive mode. Classify the scene.' });
+    } else {
+      // Q&A mode: the spoken question is enough context for routing.
+      content.push({ type: 'text', text: `User question: "${transcription.trim()}"` });
+    }
 
     const requestBody = {
       model: LLM_MODEL,
       max_tokens: 60,
       system: ROUTER_SYSTEM_PROMPT,
-      messages: [{ role: 'user', content: userText }],
+      messages: [{ role: 'user', content }],
     };
 
     try {

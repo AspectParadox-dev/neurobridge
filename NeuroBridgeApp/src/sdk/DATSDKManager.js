@@ -17,6 +17,9 @@ class DATSDKManager {
   constructor() {
     this._initialized = false;
     this._eventEmitter = null;
+    // Callbacks registered before initialize() (e.g. from usePipeline's mount effect)
+    // are queued here and registered against _eventEmitter once it is set up.
+    this._pendingStateCallbacks = [];
   }
 
   /**
@@ -44,6 +47,12 @@ class DATSDKManager {
     await DATSDKNativeModule.initialize();
     this._eventEmitter = new NativeEventEmitter(DATSDKNativeModule);
     this._initialized = true;
+
+    // Register any callbacks that arrived before the emitter was ready.
+    for (const cb of this._pendingStateCallbacks) {
+      this._eventEmitter.addListener('onConnectionStateChange', cb);
+    }
+    this._pendingStateCallbacks = [];
   }
 
   /**
@@ -85,7 +94,13 @@ class DATSDKManager {
       return;
     }
     if (this._eventEmitter) {
+      // Emitter already ready — register immediately.
       this._eventEmitter.addListener('onConnectionStateChange', callback);
+    } else {
+      // initialize() hasn't been called yet (e.g. called from usePipeline's mount effect
+      // before the user taps Connect). Queue the callback; it will be registered once
+      // initialize() sets up _eventEmitter so auto-connect on glasses power-on works.
+      this._pendingStateCallbacks.push(callback);
     }
   }
 

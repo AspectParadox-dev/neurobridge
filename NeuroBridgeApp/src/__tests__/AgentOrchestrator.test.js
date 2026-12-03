@@ -266,6 +266,12 @@ describe('NeuroBridgePipeline — Agent Mode Integration (Mock)', () => {
   beforeEach(() => {
     MockDeviceKit._reset();
     DATSDKManager._initialized = false;
+    // Reset the callback queue and emitter added by the Loop 1 fix.
+    // Without this, callbacks from a previous test accumulate in the array
+    // and are all re-registered when _eventEmitter is set up in the next test,
+    // causing multiple firings per connection-state event.
+    DATSDKManager._pendingStateCallbacks = [];
+    DATSDKManager._eventEmitter = null;
     NeuroBridgePipeline.isRunning = false;
     BluetoothAudioManager._isRecording = false;
     BluetoothAudioManager._currentPath = null;

@@ -31,7 +31,7 @@ class MockDeviceKit {
     this.isUnfolded = false;
     this.isDonned = false;
     this.cameraFeedPath = null;
-    this._connectionStateCallback = null;
+    this._connectionStateCallbacks = [];
     this._frameIndex = 0;
   }
 
@@ -113,14 +113,18 @@ class MockDeviceKit {
   // ─── Events ──────────────────────────────────────────────────────────────────
 
   onConnectionStateChange(callback) {
-    this._connectionStateCallback = callback;
+    // Accumulate all registered listeners rather than overwriting. The pipeline
+    // and usePipeline both register callbacks — a single reference means the
+    // second registration silently drops the first, causing state updates to
+    // miss usePipeline's auto-connect / auto-disconnect handlers.
+    this._connectionStateCallbacks.push(callback);
   }
 
   // ─── Internals ───────────────────────────────────────────────────────────────
 
   _emit(state) {
-    if (this._connectionStateCallback) {
-      this._connectionStateCallback({ state, timestamp: Date.now() });
+    for (const cb of this._connectionStateCallbacks) {
+      cb({ state, timestamp: Date.now() });
     }
   }
 
