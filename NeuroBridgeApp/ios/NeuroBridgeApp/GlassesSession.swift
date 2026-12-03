@@ -60,6 +60,8 @@ final class GlassesSession {
 
   private var deviceSession: DeviceSession?
   private var camera: MWDATCamera.Camera?
+  /// Bumped for every new camera so late events from an old stream are ignored.
+  private var cameraGeneration = 0
   private var sessionState: DeviceSessionState = .idle
   private var streamState: StreamState = .stopped
   private let sessionTokens = ListenerTokenBag()
@@ -177,8 +179,11 @@ final class GlassesSession {
       throw GlassesError("Couldn't create a session with the glasses: \(error.localizedDescription)")
     }
     deviceSession = session
+    // Events are tagged with the session they came from: a late "stopped" from a previous
+    // session must not tear down the one that replaced it.
+    let sessionID = ObjectIdentifier(session)
     session.statePublisher.listen { [weak self] state in
-      Task { @MainActor in self?.handleSessionState(state) }
+      Task { @MainActor in self?.handleSessionState(state, from: sessionID) }
     }.store(in: sessionTokens)
     session.errorPublisher.listen { [weak self] error in
       Task { @MainActor in self?.log("Glasses session error: \(error.localizedDescription)", level: "error") }
@@ -234,7 +239,8 @@ final class GlassesSession {
       throw GlassesError("Couldn't add the camera: \(error.localizedDescription)")
     }
     camera = newCamera
-    attachStreamListeners(newCamera.stream)
+    cameraGeneration += 1
+    attachStreamListeners(newCamera.stream, generation: cameraGeneration)
 
     log("Starting camera stream…")
     streamState = .starting
@@ -365,10 +371,10 @@ final class GlassesSession {
 
   // MARK: - Listeners
 
-  private func attachStreamListeners(_ stream: MWDATCamera.Stream) {
+  private func attachStreamListeners(_ stream: MWDATCamera.Stream, generation: Int) {
     let flag = frameFlag
     stream.statePublisher.listen { [weak self] state in
-      Task { @MainActor in self?.handleStreamState(state) }
+      Task { @MainActor in self?.handleStreamState(state, generation: generation) }
     }.store(in: streamTokens)
 
     stream.errorPublisher.listen { [weak self] error in
@@ -392,7 +398,8 @@ final class GlassesSession {
     }.store(in: streamTokens)
   }
 
-  private func handleSessionState(_ state: DeviceSessionState) {
+  private func handleSessionState(_ state: DeviceSessionState, from sessionID: ObjectIdentifier) {
+    guard let current = deviceSession, ObjectIdentifier(current) == sessionID else { return }
     sessionState = state
     log("Glasses session: \(state)")
     if state == .stopped {
@@ -406,7 +413,8 @@ final class GlassesSession {
     }
   }
 
-  private func handleStreamState(_ state: StreamState) {
+  private func handleStreamState(_ state: StreamState, generation: Int) {
+    guard camera != nil, generation == cameraGeneration else { return }
     streamState = state
     log("Camera stream: \(describe(state))")
     if state == .stopped {

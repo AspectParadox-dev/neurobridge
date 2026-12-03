@@ -27,7 +27,8 @@ final class DATSDKNativeModule: RCTEventEmitter {
     }
   }
 
-  override static func requiresMainQueueSetup() -> Bool { true }
+  // Not `override`: RCTEventEmitter doesn't declare this; it's an optional RCTBridgeModule method.
+  @objc static func requiresMainQueueSetup() -> Bool { true }
 
   override func supportedEvents() -> [String]! {
     ["onConnectionStateChange", "onLog"]
