@@ -23,6 +23,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     window = UIWindow(frame: UIScreen.main.bounds)
 
+    // Start the Meta glasses SDK before JS loads so glasses availability is known immediately.
+    GlassesSession.shared.configure()
+
     factory.startReactNative(
       withModuleName: "NeuroBridgeApp",
       in: window,
@@ -30,6 +33,15 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     )
 
     return true
+  }
+
+  // The Meta AI app returns here (neurobridge://...) after approval and permission prompts.
+  func application(
+    _ app: UIApplication,
+    open url: URL,
+    options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+  ) -> Bool {
+    GlassesSession.shared.handle(url: url)
   }
 }
 

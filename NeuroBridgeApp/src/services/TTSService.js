@@ -99,10 +99,17 @@ class TTSService {
       return this._windowsSpeak({ spokenText, urgency, rate, followup });
     }
 
-    // React Native on real device — delegate to native module
-    const result = await TTSNativeModule.speak({ text: spokenText, rate, urgency });
+    // React Native on real device — delegate to native module.
+    // Each call resolves when that sentence has finished playing.
+    const t0 = Date.now();
+    await TTSNativeModule.speak({ text: spokenText, rate, urgency });
     const followupSpoken = followup.length > 0;
-    const output = { ...result, followupSpoken };
+    if (followupSpoken) {
+      // The suggested next question is spoken calmly regardless of the advice's urgency.
+      await TTSNativeModule.speak({ text: followup, rate: URGENCY_RATE.low, urgency: 'low' });
+    }
+
+    const output = { spokenText, urgency, rate, durationMs: Date.now() - t0, followupSpoken };
     if (followupSpoken) output.followupText = followup;
     return output;
   }

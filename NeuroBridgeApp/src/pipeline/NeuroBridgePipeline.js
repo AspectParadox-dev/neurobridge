@@ -21,13 +21,17 @@ import BluetoothAudioManager from '../services/BluetoothAudioManager';
 import ClaudeService from '../llm/ClaudeService';
 import TTSService from '../services/TTSService';
 import NeuroBridgeAgent from '../agents/NeuroBridgeAgent';
+import DiagnosticsLog from '../utils/DiagnosticsLog';
 import { USE_MOCK_DEVICE, LATENCY_WARN_MS } from '../config';
 
 const DEFAULT_RECORDING_DURATION_MS = 5_000;
 
+const note = (message, level = 'info') => DiagnosticsLog.add(message, { level, source: 'pipeline' });
+
 class NeuroBridgePipeline {
   constructor() {
     this.isRunning = false;
+    this._stateLoggerAttached = false;
   }
 
   /**
@@ -50,12 +54,16 @@ class NeuroBridgePipeline {
 
     await DATSDKManager.startVideoStream();
 
-    DATSDKManager.onConnectionStateChange(({ state }) => {
-      console.log(`[Pipeline] Connection state → ${state}`);
-    });
+    if (!this._stateLoggerAttached) {
+      this._stateLoggerAttached = true;
+      DATSDKManager.onConnectionStateChange(({ state }) => {
+        console.log(`[Pipeline] Connection state → ${state}`);
+      });
+    }
 
     this.isRunning = true;
     console.log(`[Pipeline] Ready. (init took ${Date.now() - t0} ms)`);
+    note(`Glasses ready (connecting took ${Date.now() - t0} ms)`);
   }
 
   /**
@@ -65,16 +73,17 @@ class NeuroBridgePipeline {
    * Phase 2: query Claude with frame + transcription → parse JSON advice
    * Phase 3: speak advice via TTS
    *
-   * @param {object}  options
-   * @param {number}  options.recordingDuration  - Audio recording window in ms (default: 5 000)
-   * @param {string}  options.mockTranscription  - Override transcription text in mock mode
-   * @param {string}  options.mode               - 'scene' (default) or 'social'
-   * @param {boolean} options.proactive          - When true, skips audio recording entirely.
+   * @param {object}  [options]
+   * @param {number}  [options.recordingDuration]  - Audio recording window in ms (default: 5 000)
+   * @param {string}  [options.mockTranscription]  - Override transcription text in mock mode
+   * @param {string}  [options.mode]               - 'scene' (default) or 'social'
+   * @param {boolean} [options.proactive]         - When true, skips audio recording entirely.
    *                                               Claude infers what to say from the scene alone.
    *                                               transcription will be null in the return value.
+   * @param {boolean} [options.agentMode]        - When true, NeuroBridgeAgent picks the mode itself.
    *
    * @returns {Promise<{
-   *   frame: object,
+   *   frame: { base64: string, timestamp: number, frameIndex: number, isMock: boolean },
    *   transcription: string|null,
    *   advice: string,
    *   urgency: 'low'|'medium'|'high',
@@ -94,6 +103,7 @@ class NeuroBridgePipeline {
     }
 
     console.log(`[Pipeline] Cycle triggered — ${proactive ? 'proactive' : 'Q&A'} mode.`);
+    note(`Cycle started (${proactive ? 'proactive' : 'question'}, ${agentMode ? 'agent' : mode} mode)`);
     const t0 = Date.now();
 
     // ── Phase 1: Capture + STT ────────────────────────────────────────────────
@@ -116,6 +126,11 @@ class NeuroBridgePipeline {
 
     const t1 = Date.now();
     console.log(`[Pipeline] Phase 1 complete in ${t1 - t0} ms.`);
+    note(
+      proactive
+        ? `Photo captured in ${t1 - t0} ms`
+        : `Photo + question captured in ${t1 - t0} ms — heard: "${transcription}"`,
+    );
 
     // ── Phase 2 + 3: Agent or direct pipeline ────────────────────────────────
 
@@ -134,6 +149,8 @@ class NeuroBridgePipeline {
 
     // Standard pipeline: caller specifies mode explicitly.
     const { advice, urgency, followup } = await ClaudeService.query({ frame, transcription, mode });
+    const t2 = Date.now();
+    note(`Claude answered in ${t2 - t1} ms (urgency: ${urgency})`);
 
     // ── Phase 3: TTS ──────────────────────────────────────────────────────────
 
@@ -147,6 +164,10 @@ class NeuroBridgePipeline {
     } else {
       console.log(`[Pipeline] Cycle complete in ${elapsed} ms.`);
     }
+    note(
+      `Speech took ${Date.now() - t2} ms. Total ${elapsed} ms (target ${LATENCY_WARN_MS} ms)`,
+      elapsed > LATENCY_WARN_MS ? 'warn' : 'info',
+    );
 
     return { frame, transcription, advice, urgency, followup, ttsResult };
   }

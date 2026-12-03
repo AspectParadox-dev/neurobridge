@@ -1,0 +1,272 @@
+# Builds the NeuroBridge iPhone app on GitHub's Mac runners (no local Mac needed).
+#
+# compile    — every push that touches the app: offline Jest suites + an unsigned iOS build.
+#              Needs no Apple account; proves the Swift + Meta SDK code compiles.
+# testflight — run on demand (build_ios.bat, or Actions tab > iOS > Run workflow > testflight).
+#              Signs with the Apple Distribution certificate and uploads to TestFlight.
+#              Needs the secrets created by ios_signing_setup.bat.
+
+name: iOS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'NeuroBridgeApp/**'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+    inputs:
+      testflight:
+        description: 'Sign and upload to TestFlight'
+        type: boolean
+        default: false
+
+concurrency:
+  group: ios-${{ github.ref }}-${{ inputs.testflight }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: NeuroBridgeApp
+    shell: bash
+
+env:
+  BUNDLE_ID: com.aspectparadox.neurobridge
+
+jobs:
+  compile:
+    name: Tests + unsigned iOS build
+    if: ${{ !inputs.testflight }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode (26.4 or newer, no betas)
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_26*.app | grep -vi beta | sort -V | tail -1)
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: NeuroBridgeApp/package-lock.json
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Offline test suites
+        run: npx jest --silent --testPathIgnorePatterns PipelineDemo RealImageTest
+
+      - name: Write build .env (simulated glasses, no keys)
+        run: |
+          cat > .env <<'EOF'
+          USE_MOCK_DEVICE=true
+          USE_MOCK_LLM=true
+          USE_REAL_TTS=false
+          EOF
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+          working-directory: NeuroBridgeApp
+
+      - name: Install CocoaPods
+        working-directory: NeuroBridgeApp/ios
+        run: bundle exec pod install
+
+      - name: Build for iPhone (unsigned)
+        working-directory: NeuroBridgeApp/ios
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -workspace NeuroBridgeApp.xcworkspace \
+            -scheme NeuroBridgeApp \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            2>&1 | tee "$RUNNER_TEMP/xcodebuild.log" | grep -E "error:|warning: .*(GlassesSession|NativeModule)|\*\* BUILD" || true
+          grep -q "\*\* BUILD SUCCEEDED \*\*" "$RUNNER_TEMP/xcodebuild.log"
+
+      - name: Show compiler errors
+        if: failure()
+        run: grep -E "error:" "$RUNNER_TEMP/xcodebuild.log" | sort -u | head -60 || true
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: ignore
+
+  testflight:
+    name: Sign + upload to TestFlight
+    if: ${{ inputs.testflight }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check signing secrets exist
+        env:
+          P12: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          PROFILE: ${{ secrets.IOS_PROFILE_BASE64 }}
+          ASC_KEY: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          ANTHROPIC: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          missing=""
+          for name in APPLE_TEAM_ID ASC_KEY_ID ASC_ISSUER_ID P12 PROFILE ASC_KEY ANTHROPIC OPENAI; do
+            [ -z "${!name}" ] && missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing GitHub secrets:$missing — run ios_signing_setup.bat first."
+            exit 1
+          fi
+
+      - name: Select Xcode (26.4 or newer, no betas)
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_26*.app | grep -vi beta | sort -V | tail -1)
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: NeuroBridgeApp/package-lock.json
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Write build .env (real glasses, real Claude + Whisper, real speech)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          {
+            echo "USE_MOCK_DEVICE=false"
+            echo "USE_MOCK_LLM=false"
+            echo "USE_REAL_TTS=true"
+            echo "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY"
+            echo "OPENAI_API_KEY=$OPENAI_API_KEY"
+          } > .env
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+          working-directory: NeuroBridgeApp
+
+      - name: Install CocoaPods
+        working-directory: NeuroBridgeApp/ios
+        run: bundle exec pod install
+
+      - name: Install distribution certificate and profile
+        env:
+          P12: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          PROFILE: ${{ secrets.IOS_PROFILE_BASE64 }}
+          ASC_KEY: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD=$(uuidgen)
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security import "$RUNNER_TEMP/dist.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychain -d user -s "$KEYCHAIN" $(security list-keychains -d user | sed 's/"//g')
+          security find-identity -v -p codesigning "$KEYCHAIN"
+
+          echo "$PROFILE" | base64 --decode > "$RUNNER_TEMP/profile.mobileprovision"
+          security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" > "$RUNNER_TEMP/profile.plist"
+          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" "$RUNNER_TEMP/profile.plist")
+          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c "Print Name" "$RUNNER_TEMP/profile.plist")
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$RUNNER_TEMP/profile.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFILE_UUID.mobileprovision"
+          echo "PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
+          echo "Installed profile: $PROFILE_NAME ($PROFILE_UUID)"
+
+          echo "$ASC_KEY" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+
+      - name: Sign the app target only (CocoaPods targets stay unsigned)
+        run: bundle exec ruby ios/scripts/configure_signing.rb "$APPLE_TEAM_ID" "$PROFILE_NAME"
+
+      - name: Archive
+        working-directory: NeuroBridgeApp/ios
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -workspace NeuroBridgeApp.xcworkspace \
+            -scheme NeuroBridgeApp \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/NeuroBridge.xcarchive" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -skipPackagePluginValidation -skipMacroValidation \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            2>&1 | tee "$RUNNER_TEMP/xcodebuild.log" | grep -E "error:|\*\* ARCHIVE" || true
+          grep -q "\*\* ARCHIVE SUCCEEDED \*\*" "$RUNNER_TEMP/xcodebuild.log"
+
+      - name: Export and upload to TestFlight
+        working-directory: NeuroBridgeApp/ios
+        run: |
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>$APPLE_TEAM_ID</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict><key>$BUNDLE_ID</key><string>$PROFILE_NAME</string></dict>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>uploadSymbols</key><true/>
+          </dict>
+          </plist>
+          EOF
+          set -o pipefail
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/NeuroBridge.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            2>&1 | tee -a "$RUNNER_TEMP/xcodebuild.log" | grep -E "error|Upload|EXPORT" || true
+          grep -q "\*\* EXPORT SUCCEEDED \*\*" "$RUNNER_TEMP/xcodebuild.log"
+          echo "::notice::Build ${{ github.run_number }} uploaded. It appears in TestFlight after Apple finishes processing (usually 5-15 minutes)."
+
+      - name: Show errors
+        if: failure()
+        run: grep -E "error" "$RUNNER_TEMP/xcodebuild.log" | sort -u | head -60 || true
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-testflight-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: ignore
+
+      - name: Remove signing material
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/profile.mobileprovision"

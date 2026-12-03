@@ -6,6 +6,10 @@ NeuroBridgeApp/node_modules/
 
 # Generated / ephemeral
 pipeline_output.json
+ios_build_log.txt
+
+# Apple signing material (ios_signing_setup.bat) — never commit
+signing/
 
 # React Native build artifacts
 NeuroBridgeApp/android/.gradle/

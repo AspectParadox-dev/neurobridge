@@ -15,12 +15,28 @@
  */
 
 import axios from 'axios';
-import { Platform } from 'react-native';
 import { OPENAI_API_KEY } from '../config';
 
 const WHISPER_URL = 'https://api.openai.com/v1/audio/transcriptions';
 const WHISPER_MODEL = 'whisper-1';
 const TIMEOUT_MS = 15_000;
+
+const AUDIO_TYPES = {
+  m4a: 'audio/m4a',
+  wav: 'audio/wav',
+  mp3: 'audio/mpeg',
+};
+
+/**
+ * Builds the React Native FormData file part for an absolute path or file:// URI.
+ * Exported for tests.
+ */
+export function audioFilePart(audioFilePath) {
+  const uri = audioFilePath.startsWith('file://') ? audioFilePath : `file://${audioFilePath}`;
+  const ext = (audioFilePath.split('.').pop() || '').toLowerCase();
+  const knownExt = AUDIO_TYPES[ext] ? ext : 'm4a';
+  return { uri, type: AUDIO_TYPES[knownExt], name: `audio.${knownExt}` };
+}
 
 class WhisperSTTService {
   /**
@@ -37,12 +53,8 @@ class WhisperSTTService {
     }
 
     const formData = new FormData();
-    formData.append('file', {
-      // React Native requires a file URI object in FormData
-      uri: Platform.OS === 'android' ? `file://${audioFilePath}` : audioFilePath,
-      type: 'audio/m4a',
-      name: 'audio.m4a',
-    });
+    // React Native requires a file:// URI object in FormData on both iOS and Android.
+    formData.append('file', audioFilePart(audioFilePath));
     formData.append('model', WHISPER_MODEL);
     formData.append('language', 'en');
 

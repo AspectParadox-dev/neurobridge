@@ -19,19 +19,25 @@
  *
  * The "Ask" button triggers a Q&A cycle: records audio → transcribes → Claude → TTS.
  * The "Proactive" button skips audio: Claude infers from the scene and speaks.
+ * "Test camera" takes one photo from the glasses and shows it — no Claude call.
+ * The Diagnostics panel at the bottom shows every glasses/pipeline step and can be shared
+ * as text (there's no Xcode console without a Mac).
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   Pressable,
   SafeAreaView,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import usePipeline, { PipelineMode, PipelineStatus } from '../hooks/usePipeline';
+import usePipeline, { LogEntry, PipelineMode, PipelineStatus } from '../hooks/usePipeline';
+import DiagnosticsLog, { DiagnosticsLog as DiagnosticsLogClass } from '../utils/DiagnosticsLog';
 
 // ─── Colours ────────────────────────────────────────────────────────────────
 
@@ -70,7 +76,7 @@ const URGENCY_LABEL: Record<string, string> = {
 
 function StatusDot({ status }: { status: PipelineStatus }) {
   const color =
-    status === 'ready' || status === 'listening' || status === 'processing'
+    status === 'ready' || status === 'listening' || status === 'processing' || status === 'capturing'
       ? COLORS.success
       : status === 'connecting'
       ? COLORS.warning
@@ -84,6 +90,7 @@ function StatusDot({ status }: { status: PipelineStatus }) {
     : status === 'ready' ? 'Connected'
     : status === 'listening' ? 'Listening…'
     : status === 'processing' ? 'Thinking…'
+    : status === 'capturing' ? 'Taking photo…'
     : 'Error';
 
   return (
@@ -145,18 +152,77 @@ function ResultCard({ result }: { result: NonNullable<ReturnType<typeof usePipel
   );
 }
 
+function PhotoCard({ base64 }: { base64: string }) {
+  return (
+    <View style={styles.photoCard}>
+      <Text style={styles.sectionLabel}>Last photo from your glasses</Text>
+      <Image
+        source={{ uri: `data:image/jpeg;base64,${base64}` }}
+        style={styles.photo}
+        resizeMode="contain"
+      />
+    </View>
+  );
+}
+
+const LEVEL_COLOR: Record<string, string> = {
+  info: '#8888aa',
+  warn: '#f59e0b',
+  error: '#ef4444',
+};
+
+function DiagnosticsPanel({ logs }: { logs: LogEntry[] }) {
+  const [open, setOpen] = useState(false);
+  const recent = logs.slice(-80).reverse();
+
+  const shareLogs = () => {
+    Share.share({ message: DiagnosticsLog.toText() || 'No diagnostics yet.' }).catch(() => {});
+  };
+
+  return (
+    <View style={styles.diagCard}>
+      <Pressable onPress={() => setOpen(!open)} style={styles.diagHeader}>
+        <Text style={styles.sectionLabel}>
+          Diagnostics ({logs.length}) {open ? '▾' : '▸'}
+        </Text>
+        {open && (
+          <Pressable onPress={shareLogs} hitSlop={8}>
+            <Text style={styles.diagShare}>Share logs</Text>
+          </Pressable>
+        )}
+      </Pressable>
+      {open && (
+        <View style={styles.diagList}>
+          {recent.length === 0 ? (
+            <Text style={styles.diagLine}>Nothing logged yet.</Text>
+          ) : (
+            recent.map((entry, i) => (
+              <Text key={`${entry.time}-${i}`} style={[styles.diagLine, { color: LEVEL_COLOR[entry.level] || COLORS.textSecondary }]}>
+                {DiagnosticsLogClass.formatTime(entry.time)} [{entry.source}] {entry.message}
+              </Text>
+            ))
+          )}
+        </View>
+      )}
+    </View>
+  );
+}
+
 // ─── Main screen ─────────────────────────────────────────────────────────────
 
 export default function HomeScreen() {
   const {
-    status, result, errorMessage,
+    status, connected, result, lastPhoto, errorMessage, logs,
     mode, setMode,
     connect, disconnect,
-    ask, askProactive,
+    ask, askProactive, testCamera,
   } = usePipeline();
 
-  const isActive = status === 'ready' || status === 'listening' || status === 'processing';
-  const isWorking = status === 'listening' || status === 'processing' || status === 'connecting';
+  const isActive =
+    status === 'ready' || status === 'listening' || status === 'processing' || status === 'capturing';
+  const isWorking =
+    status === 'listening' || status === 'processing' || status === 'connecting' || status === 'capturing';
+  const showConnect = status === 'idle' || (status === 'error' && !connected);
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -181,9 +247,11 @@ export default function HomeScreen() {
             <ActivityIndicator color={COLORS.primary} size="large" />
             <Text style={styles.workingText}>
               {status === 'connecting'
-                ? 'Connecting to glasses…'
+                ? 'Connecting to glasses…\nThe first time, the Meta AI app opens so you can approve NeuroBridge and allow the camera.'
                 : status === 'listening'
                 ? 'Listening — speak your question…'
+                : status === 'capturing'
+                ? 'Taking a photo with your glasses…'
                 : 'Analysing with Claude…'}
             </Text>
           </View>
@@ -193,12 +261,17 @@ export default function HomeScreen() {
         {status === 'error' && errorMessage ? (
           <View style={styles.errorCard}>
             <Text style={styles.errorText}>{errorMessage}</Text>
-            <Text style={styles.errorSub}>Retrying automatically…</Text>
+            <Text style={styles.errorSub}>
+              {connected ? 'Retrying automatically…' : 'Tap Connect Glasses to try again. Details are in Diagnostics below.'}
+            </Text>
           </View>
         ) : null}
 
         {/* Last result */}
         {result && status === 'ready' && <ResultCard result={result} />}
+
+        {/* What the glasses saw */}
+        {lastPhoto && isActive && <PhotoCard base64={lastPhoto} />}
 
         {/* Empty state — connected but no result yet */}
         {status === 'ready' && !result && (
@@ -219,15 +292,18 @@ export default function HomeScreen() {
             <Text style={styles.emptyTitle}>Glasses not connected</Text>
             <Text style={styles.emptyBody}>
               Power on your Meta Ray-Ban glasses — NeuroBridge will connect automatically.{'\n\n'}
-              Or tap the button below to connect manually.
+              Or tap the button below to connect manually. The first time, the Meta AI app
+              opens so you can approve NeuroBridge.
             </Text>
           </View>
         )}
+
+        <DiagnosticsPanel logs={logs} />
       </ScrollView>
 
       {/* Action bar */}
       <View style={styles.actionBar}>
-        {status === 'idle' ? (
+        {showConnect ? (
           <Pressable style={[styles.btn, styles.btnPrimary]} onPress={connect}>
             <Text style={styles.btnText}>Connect Glasses</Text>
           </Pressable>
@@ -249,6 +325,17 @@ export default function HomeScreen() {
             </Pressable>
           </View>
         ) : null}
+
+        {/* Hardware check: one photo, no Claude call */}
+        {isActive && (
+          <Pressable
+            style={[styles.btnSmall, isWorking && styles.btnDisabled]}
+            onPress={testCamera}
+            disabled={isWorking}
+          >
+            <Text style={styles.btnSmallText}>📷  Test camera</Text>
+          </Pressable>
+        )}
 
         {/* Disconnect link */}
         {isActive && (
@@ -490,9 +577,73 @@ const styles = StyleSheet.create({
   btnTextSecondary: {
     color: COLORS.textSecondary,
   },
+  btnSmall: {
+    paddingVertical: 10,
+    borderRadius: 12,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  btnSmallText: {
+    color: COLORS.textSecondary,
+    fontSize: 14,
+    fontWeight: '500',
+  },
   disconnectLink: {
     alignItems: 'center',
     paddingVertical: 4,
+  },
+
+  // Photo
+  sectionLabel: {
+    color: COLORS.textMuted,
+    fontSize: 11,
+    fontWeight: '600',
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+  },
+  photoCard: {
+    backgroundColor: COLORS.card,
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    gap: 10,
+  },
+  photo: {
+    width: '100%',
+    height: 320,
+    borderRadius: 10,
+    backgroundColor: '#000',
+  },
+
+  // Diagnostics
+  diagCard: {
+    backgroundColor: COLORS.card,
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    gap: 10,
+  },
+  diagHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  diagShare: {
+    color: COLORS.primary,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  diagList: {
+    gap: 4,
+  },
+  diagLine: {
+    fontFamily: 'Menlo',
+    fontSize: 11,
+    lineHeight: 15,
+    color: COLORS.textSecondary,
   },
   disconnectText: {
     color: COLORS.textMuted,

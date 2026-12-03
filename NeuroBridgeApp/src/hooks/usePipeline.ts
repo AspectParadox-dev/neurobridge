@@ -2,23 +2,25 @@
  * usePipeline — React hook that wraps NeuroBridgePipeline.
  *
  * Manages the full lifecycle of the pipeline:
- *   - connect()        → pipeline.start() — initialises SDK and device states
- *   - ask(opts)        → pipeline.run({ mode, proactive: false })
+ *   - connect()        → pipeline.start() — SDK, Meta AI approval (first time), camera stream
+ *   - ask()            → pipeline.run({ mode, proactive: false })
  *   - askProactive()   → pipeline.run({ proactive: true })
+ *   - testCamera()     → one photo from the glasses, shown on screen, no Claude call
  *   - disconnect()     → pipeline.stop()
  *
- * The hook also wires up the real-device connection listener so that
- * when the user powers on their glasses, the app auto-detects them
- * and advances to the 'ready' state without requiring a manual button press.
+ * When the glasses become available (approved in Meta AI + powered on), the app
+ * auto-connects without a button press.
  *
  * Status transitions:
  *   idle → connecting → ready → listening → processing → ready
- *                                                       → error → ready
+ *                       ready → capturing → ready
+ *                                         → error → ready (if connected) / Connect button (if not)
  */
 
 import { useState, useCallback, useRef, useEffect } from 'react';
 import pipeline from '../pipeline/NeuroBridgePipeline';
 import DATSDKManager from '../sdk/DATSDKManager';
+import DiagnosticsLog from '../utils/DiagnosticsLog';
 
 export type PipelineStatus =
   | 'idle'         // App just launched, nothing connected
@@ -26,6 +28,7 @@ export type PipelineStatus =
   | 'ready'        // Pipeline live, waiting for user input
   | 'listening'    // Recording audio
   | 'processing'   // Waiting for Claude response
+  | 'capturing'    // Taking a test photo
   | 'error';       // Something went wrong — shows error message
 
 export type PipelineMode = 'scene' | 'social';
@@ -38,62 +41,102 @@ export interface PipelineResult {
   mode: PipelineMode;
 }
 
+export interface LogEntry {
+  time: number;
+  level: string;
+  source: string;
+  message: string;
+}
+
 export interface UsePipelineReturn {
   status: PipelineStatus;
+  connected: boolean;
   result: PipelineResult | null;
+  lastPhoto: string | null;
   errorMessage: string;
   mode: PipelineMode;
+  logs: LogEntry[];
   setMode: (mode: PipelineMode) => void;
   connect: () => Promise<void>;
   disconnect: () => Promise<void>;
   ask: () => Promise<void>;
   askProactive: () => Promise<void>;
+  testCamera: () => Promise<void>;
 }
+
+const logError = (message: string) => DiagnosticsLog.add(message, { level: 'error', source: 'app' });
 
 export default function usePipeline(): UsePipelineReturn {
   const [status, setStatus] = useState<PipelineStatus>('idle');
+  const [connected, setConnected] = useState(false);
   const [result, setResult] = useState<PipelineResult | null>(null);
+  const [lastPhoto, setLastPhoto] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
   const [mode, setMode] = useState<PipelineMode>('scene');
+  const [logs, setLogs] = useState<LogEntry[]>(() => DiagnosticsLog.entries());
   const isConnected = useRef(false);
+  const isConnecting = useRef(false);
 
-  // Listen for glasses connection state changes.
-  // When the glasses power on, auto-connect if we haven't already.
-  useEffect(() => {
-    DATSDKManager.onConnectionStateChange(({ state }: { state: string }) => {
-      if (state === 'CONNECTED' && !isConnected.current) {
-        connect();
-      } else if (state === 'DISCONNECTED' && isConnected.current) {
-        isConnected.current = false;
-        setStatus('idle');
-        setResult(null);
-      }
-    });
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const markDisconnected = useCallback(() => {
+    isConnected.current = false;
+    setConnected(false);
+    setStatus('idle');
+    setResult(null);
+  }, []);
 
   const connect = useCallback(async () => {
-    if (isConnected.current) return;
+    if (isConnected.current || isConnecting.current) return;
+    isConnecting.current = true;
     setStatus('connecting');
     setErrorMessage('');
     try {
       await pipeline.start();
       isConnected.current = true;
+      setConnected(true);
       setStatus('ready');
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Failed to connect to glasses.');
+      const message = err?.message || 'Failed to connect to glasses.';
+      logError(`Connect failed: ${message}`);
+      setErrorMessage(message);
       setStatus('error');
+    } finally {
+      isConnecting.current = false;
     }
   }, []);
+
+  // Diagnostics feed: live entries plus anything native logged before JS started.
+  useEffect(() => {
+    const unsubscribe = DiagnosticsLog.subscribe(() => setLogs(DiagnosticsLog.entries()));
+    DATSDKManager.getNativeLogs()
+      .then((entries: LogEntry[]) => {
+        (entries || []).forEach(entry => DiagnosticsLog.addEntry(entry));
+        setLogs(DiagnosticsLog.entries());
+      })
+      .catch(() => {});
+    return () => {
+      unsubscribe();
+    };
+  }, []);
+
+  // Auto-connect when the glasses become available; reset when they go away.
+  useEffect(() => {
+    DATSDKManager.onConnectionStateChange(({ state }: { state: string }) => {
+      if (state === 'CONNECTED' && !isConnected.current) {
+        connect();
+      } else if ((state === 'DISCONNECTED' || state === 'SESSION_STOPPED') && isConnected.current) {
+        pipeline.stop().catch(() => {});
+        markDisconnected();
+      }
+    });
+  }, [connect, markDisconnected]);
 
   const disconnect = useCallback(async () => {
     try {
       await pipeline.stop();
     } finally {
-      isConnected.current = false;
-      setStatus('idle');
-      setResult(null);
+      markDisconnected();
     }
-  }, []);
+  }, [markDisconnected]);
 
   const runCycle = useCallback(async (proactive: boolean) => {
     if (status !== 'ready') return;
@@ -105,8 +148,6 @@ export default function usePipeline(): UsePipelineReturn {
     try {
       const raw = await pipeline.run({ mode, proactive, agentMode: false });
 
-      // When agentMode is false, `raw` always has { advice, urgency, followup, transcription }
-      // Cast to our typed result
       setResult({
         advice: raw.advice,
         urgency: raw.urgency,
@@ -114,15 +155,43 @@ export default function usePipeline(): UsePipelineReturn {
         transcription: raw.transcription,
         mode,
       });
+      if (raw.frame && !raw.frame.isMock && raw.frame.base64) {
+        setLastPhoto(raw.frame.base64);
+      }
       setStatus('ready');
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Something went wrong. Please try again.');
+      const message = err?.message || 'Something went wrong. Please try again.';
+      logError(`Cycle failed: ${message}`);
+      setErrorMessage(message);
       setStatus('error');
     }
   }, [status, mode]);
 
   const ask = useCallback(() => runCycle(false), [runCycle]);
   const askProactive = useCallback(() => runCycle(true), [runCycle]);
+
+  const testCamera = useCallback(async () => {
+    if (status !== 'ready') return;
+    setErrorMessage('');
+    setStatus('capturing');
+    try {
+      const frame = await DATSDKManager.captureFrame();
+      if (frame.isMock) {
+        DiagnosticsLog.add('Simulated glasses are in use — no real photo to show (USE_MOCK_DEVICE=true).', {
+          level: 'warn',
+          source: 'app',
+        });
+      } else {
+        setLastPhoto(frame.base64);
+      }
+      setStatus('ready');
+    } catch (err: any) {
+      const message = err?.message || 'Could not take a photo.';
+      logError(`Test photo failed: ${message}`);
+      setErrorMessage(message);
+      setStatus('error');
+    }
+  }, [status]);
 
   // After an error, allow recovering back to ready
   const handleErrorRecovery = useCallback(() => {
@@ -142,13 +211,17 @@ export default function usePipeline(): UsePipelineReturn {
 
   return {
     status,
+    connected,
     result,
+    lastPhoto,
     errorMessage,
     mode,
+    logs,
     setMode,
     connect,
     disconnect,
     ask,
     askProactive,
+    testCamera,
   };
 }
