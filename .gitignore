@@ -3,6 +3,8 @@ NeuroBridgeApp/.env
 
 # Dependencies
 NeuroBridgeApp/node_modules/
+scripts/node_modules/
+scripts/package-lock.json
 
 # Generated / ephemeral
 pipeline_output.json

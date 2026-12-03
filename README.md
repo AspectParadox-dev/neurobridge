@@ -93,7 +93,10 @@ ANTHROPIC_API_KEY=your_key_here
 | 2 — LLM (Phase 2) | `npx jest src/__tests__/Phase2LLM.test.js` | PromptBuilder, ResponseParser, ClaudeService mock, full Phase 1+2 pipeline |
 | 3 — TTS (Phase 3) | `npx jest src/__tests__/Phase3TTS.test.js` | Urgency routing, spoken text output, full Phase 1+2+3 pipeline |
 | 4 — Social Mode | `npx jest src/__tests__/FacialExpression.test.js` | Social prompt, expression mock responses, urgency coverage, full pipeline in social mode |
-| **Total** | | **82 tests, 0 failures** |
+| 5 — Proactive | `npx jest src/__tests__/ProactiveInference.test.js` | No-question mode, concise-response word limits |
+| 6 — Agents | `npx jest src/__tests__/AgentOrchestrator.test.js` | RouterAgent, NeurotypicalityMetric, NeuroBridgeAgent, agent-mode pipeline |
+| 7 — iPhone bridge | `npx jest src/__tests__/NativeBridge.test.js` | Real-device JS path with the Swift modules stubbed: glasses SDK calls, on-device speech, Whisper file handling, diagnostics log |
+| **Total** | | **145 tests, 0 failures** |
 
 **Live demo (real Claude + real speech):** double-click `tts_demo.bat`.
 
@@ -156,7 +159,7 @@ Every `run()` call returns:
 | Phase 1 — Hardware | ✅ Done | Mock Device Kit, DAT SDK wrapper, Whisper STT, Bluetooth audio, pipeline orchestrator |
 | Phase 2 — LLM | ✅ Done | PromptBuilder, ResponseParser, ClaudeService with retry logic |
 | Phase 3 — TTS | ✅ Done | TTSService with urgency routing, Windows TTS for dev, native TTS stubs |
-| Phase 4 — Hardware | 🔜 Pending | Real Ray-Ban Meta glasses, physical Bluetooth audio, user testing |
+| Phase 4 — Hardware | 🚧 In progress | iOS native modules on Meta's SDK 1.1.0, cloud iPhone build + TestFlight pipeline. Next: first test on Ray-Ban Meta Gen 2, then user testing |
 
 ### Phase 1 — Hardware (`NeuroBridgeApp/src/`)
 
@@ -190,15 +193,36 @@ Every `run()` call returns:
 
 ---
 
-## Native Modules (Required for Phase 4)
+## iPhone App (Phase 4)
 
-Two native modules must be implemented before testing on physical glasses:
+The iPhone app is built on GitHub's Mac runners and installed through TestFlight, so no Mac is needed.
 
-| Module | Platform | Purpose |
-|--------|----------|---------|
-| `DATSDKNativeModule` | iOS + Android | Bridges the Meta DAT SDK to React Native |
-| `BluetoothAudioNativeModule` | iOS (AVAudioSession) + Android (AudioRecord) | Records audio from Bluetooth glasses mic |
+### One-time setup
 
-Both are stubs in the current build. Implement when hardware is available.
+1. **GitHub token:** double-click `update_github_token.bat`. The token needs the `repo` and `workflow` permissions.
+2. **Apple Developer Program** ($99/year), approved.
+3. **Glasses:** in the Meta AI app, Settings > your glasses > turn on **Developer Mode**.
+4. **Apple signing:** double-click `ios_signing_setup.bat`. It needs an App Store Connect API key (Admin role). It registers the app ID, creates the distribution certificate and profile through Apple's API, and stores them as encrypted GitHub secrets.
+5. **App record:** create the app once in App Store Connect with bundle ID `com.aspectparadox.neurobridge`. The setup script prints the exact values.
 
-> Android camera feed must be H.265 — Android does not auto-transcode.
+### Each build
+
+Double-click `build_ios.bat`. It pushes the code, builds on GitHub, and uploads to TestFlight, which takes about 15–30 minutes. Then open TestFlight on the iPhone and tap Install. Until signing is set up, it runs the tests and an unsigned compile check instead.
+
+### First hardware test
+
+1. Open NeuroBridge and tap **Connect Glasses**. The first time, the Meta AI app opens twice: once to approve NeuroBridge and once to allow the camera.
+2. Tap **📷 Test camera**. A photo from the glasses should appear on screen.
+3. Then try **Ask** and **Proactive**. Open **Diagnostics** at the bottom and tap **Share logs** to send the step-by-step log with timings.
+
+### Native modules (`NeuroBridgeApp/ios/NeuroBridgeApp/`)
+
+| File | Purpose |
+|------|---------|
+| `GlassesSession.swift` | Meta Wearables Device Access Toolkit 1.1.0: Meta AI registration, device session, camera permission, camera stream (Wi-Fi), next-frame capture as JPEG, diagnostics log |
+| `DATSDKNativeModule.swift` | React Native bridge for `GlassesSession` (`src/sdk/DATSDKManager.js`) |
+| `BluetoothAudioNativeModule.swift` | Records the question from the glasses mic (Bluetooth HFP), falling back to the phone mic |
+| `TTSNativeModule.swift` | Speaks advice with `AVSpeechSynthesizer` through the glasses speakers |
+| `NeuroBridgeNativeModules.m` | Registers the three Swift modules with React Native |
+
+The Meta SDK is in developer preview, so Developer Mode replaces a Meta app ID while testing (`MetaAppID` stays a placeholder in `Info.plist`). Android isn't built yet; its native modules would be the Kotlin equivalents.

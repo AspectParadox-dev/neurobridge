@@ -1,0 +1,8 @@
+{
+  "name": "neurobridge-build-scripts",
+  "private": true,
+  "description": "Helpers for ios_signing_setup.bat (GitHub secret encryption).",
+  "dependencies": {
+    "libsodium-wrappers": "^0.7.15"
+  }
+}
