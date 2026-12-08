@@ -74,48 +74,64 @@ if ($Mode -eq 'auto') {
   }
 }
 
-# ── Start the workflow ──────────────────────────────────────────────────────
-$run = $null
-if ($Mode -eq 'compile') {
-  # A push that changes the app starts a compile run by itself; follow it instead of starting another.
-  for ($i = 0; $i -lt 4 -and -not $run; $i++) {
-    Start-Sleep -Seconds 5
-    $run = (Api "/actions/workflows/ios.yml/runs?event=push&head_sha=$sha&per_page=5").workflow_runs |
-      Where-Object { $_.status -ne 'completed' } | Select-Object -First 1
+# ── Start the workflow, retrying when GitHub never gives us a Mac ───────────
+# GitHub drops a queued macOS job after about 15 minutes when no runner comes free
+# (a known, intermittent capacity problem). Such a run completes with no steps at all,
+# so retry it instead of reporting a build failure.
+$maxAttempts = 5
+$jobs = @()
+for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+  if ($attempt -gt 1) {
+    Say ''
+    Say "No Mac was free, so GitHub dropped that build. Trying again ($attempt of $maxAttempts)..." Yellow
+    Start-Sleep -Seconds 60
   }
-  if ($run) { Say 'Following the compile check that the push started...' Cyan }
-}
 
-if (-not $run) {
-  $started = (Get-Date).ToUniversalTime().AddSeconds(-5)
-  $wantTestflight = if ($Mode -eq 'testflight') { 'true' } else { 'false' }
-  Say "Starting the $Mode build on GitHub's Mac..." Cyan
-  Api '/actions/workflows/ios.yml/dispatches' 'POST' @{ ref = 'main'; inputs = @{ testflight = $wantTestflight } } | Out-Null
-
-  for ($i = 0; $i -lt 24 -and -not $run; $i++) {
-    Start-Sleep -Seconds 5
-    $runs = (Api "/actions/workflows/ios.yml/runs?event=workflow_dispatch&head_sha=$sha&per_page=10").workflow_runs
-    $run = $runs | Where-Object { ([datetime]$_.created_at).ToUniversalTime() -ge $started } | Select-Object -First 1
+  $run = $null
+  if ($Mode -eq 'compile' -and $attempt -eq 1) {
+    # A push that changes the app starts a compile run by itself; follow it instead of starting another.
+    for ($i = 0; $i -lt 4 -and -not $run; $i++) {
+      Start-Sleep -Seconds 5
+      $run = (Api "/actions/workflows/ios.yml/runs?event=push&head_sha=$sha&per_page=5").workflow_runs |
+        Where-Object { $_.status -ne 'completed' } | Select-Object -First 1
+    }
+    if ($run) { Say 'Following the compile check that the push started...' Cyan }
   }
-}
-if (-not $run) { Say 'The build did not start. Check the Actions tab on GitHub.' Red; exit 1 }
-Say "Build page: $($run.html_url)"
-Say 'This usually takes 15-30 minutes. You can leave this window open.' Gray
 
-# ── Wait ────────────────────────────────────────────────────────────────────
-$t0 = Get-Date
-$lastStep = ''
-while ($true) {
-  Start-Sleep -Seconds 30
-  $run = Api "/actions/runs/$($run.id)"
-  $jobs = (Api "/actions/runs/$($run.id)/jobs").jobs
-  $active = $jobs | ForEach-Object { $_.steps } | Where-Object { $_.status -eq 'in_progress' } | Select-Object -First 1
-  $elapsed = [int]((Get-Date) - $t0).TotalMinutes
-  if ($active -and $active.name -ne $lastStep) {
-    $lastStep = $active.name
-    Say ("  [{0,2} min] {1}" -f $elapsed, $lastStep)
+  if (-not $run) {
+    $started = (Get-Date).ToUniversalTime().AddSeconds(-5)
+    $wantTestflight = if ($Mode -eq 'testflight') { 'true' } else { 'false' }
+    Say "Starting the $Mode build on GitHub's Mac..." Cyan
+    Api '/actions/workflows/ios.yml/dispatches' 'POST' @{ ref = 'main'; inputs = @{ testflight = $wantTestflight } } | Out-Null
+
+    for ($i = 0; $i -lt 24 -and -not $run; $i++) {
+      Start-Sleep -Seconds 5
+      $runs = (Api "/actions/workflows/ios.yml/runs?event=workflow_dispatch&head_sha=$sha&per_page=10").workflow_runs
+      $run = $runs | Where-Object { ([datetime]$_.created_at).ToUniversalTime() -ge $started } | Select-Object -First 1
+    }
   }
-  if ($run.status -eq 'completed') { break }
+  if (-not $run) { Say 'The build did not start. Check the Actions tab on GitHub.' Red; exit 1 }
+  Say "Build page: $($run.html_url)"
+  Say 'This usually takes 15-30 minutes. You can leave this window open.' Gray
+
+  # ── Wait ────────────────────────────────────────────────────────────────────
+  $t0 = Get-Date
+  $lastStep = ''
+  while ($true) {
+    Start-Sleep -Seconds 30
+    $run = Api "/actions/runs/$($run.id)"
+    $jobs = (Api "/actions/runs/$($run.id)/jobs").jobs
+    $active = $jobs | ForEach-Object { $_.steps } | Where-Object { $_.status -eq 'in_progress' } | Select-Object -First 1
+    $elapsed = [int]((Get-Date) - $t0).TotalMinutes
+    if ($active -and $active.name -ne $lastStep) {
+      $lastStep = $active.name
+      Say ("  [{0,2} min] {1}" -f $elapsed, $lastStep)
+    }
+    if ($run.status -eq 'completed') { break }
+  }
+
+  # A dropped run has no steps on any job. Anything else is a real result.
+  if ($jobs | Where-Object { $_.steps.Count -gt 0 }) { break }
 }
 
 # ── Report ──────────────────────────────────────────────────────────────────
@@ -137,9 +153,9 @@ if ($run.conclusion -eq 'success') {
     Say 'SUCCESS - all tests passed and the iPhone app compiled.' Green
   }
 } elseif (-not ($jobs | Where-Object { $_.steps.Count -gt 0 })) {
-  # The job waited for a free Mac at GitHub and never got one, so nothing was built.
-  Say 'NO MAC WAS AVAILABLE - GitHub never started the build.' Yellow
-  Say 'Nothing is wrong with the code. Run build_ios.bat again, ideally in a few minutes.' Yellow
+  # Every attempt waited for a free Mac at GitHub and never got one, so nothing was built.
+  Say "NO MAC WAS AVAILABLE - GitHub dropped the build $maxAttempts times." Yellow
+  Say 'Nothing is wrong with the code. GitHub is short of Mac machines; try again in a few hours.' Yellow
   Say "Build page: $($run.html_url)"
   exit 1
 } else {
