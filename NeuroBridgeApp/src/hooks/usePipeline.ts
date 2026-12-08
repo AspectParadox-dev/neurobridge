@@ -12,7 +12,7 @@
  * auto-connects without a button press.
  *
  * Status transitions:
- *   idle → connecting → ready → listening → processing → ready
+ *   idle → connecting → ready → capturing → listening → processing → ready
  *                       ready → capturing → ready
  *                                         → error → ready (if connected) / Connect button (if not)
  */
@@ -76,9 +76,14 @@ export default function usePipeline(): UsePipelineReturn {
   const [logs, setLogs] = useState<LogEntry[]>(() => DiagnosticsLog.entries());
   const isConnected = useRef(false);
   const isConnecting = useRef(false);
+  // A cycle that outlives its connection must not touch the screen, so each one has an id.
+  const cycleId = useRef(0);
+  const isBusy = useRef(false);
 
   const markDisconnected = useCallback(() => {
     isConnected.current = false;
+    cycleId.current += 1;
+    isBusy.current = false;
     setConnected(false);
     setStatus('idle');
     setResult(null);
@@ -131,22 +136,33 @@ export default function usePipeline(): UsePipelineReturn {
   }, [connect, markDisconnected]);
 
   const disconnect = useCallback(async () => {
+    markDisconnected();
     try {
       await pipeline.stop();
-    } finally {
-      markDisconnected();
+    } catch (err: any) {
+      logError(`Disconnect failed: ${err?.message}`);
     }
   }, [markDisconnected]);
 
   const runCycle = useCallback(async (proactive: boolean) => {
-    if (status !== 'ready') return;
+    // isBusy blocks a second tap that lands before the status change is rendered.
+    if (status !== 'ready' || isBusy.current) return;
+    isBusy.current = true;
+    const id = ++cycleId.current;
+    const isCurrent = () => cycleId.current === id;
     setErrorMessage('');
-
-    // Show listening state only for Q&A mode (audio is being recorded)
-    setStatus(proactive ? 'processing' : 'listening');
+    setStatus(proactive ? 'processing' : 'capturing');
 
     try {
-      const raw = await pipeline.run({ mode, proactive, agentMode: false });
+      const raw = await pipeline.run({
+        mode,
+        proactive,
+        agentMode: false,
+        onPhase: (phase: PipelineStatus) => {
+          if (isCurrent()) setStatus(phase);
+        },
+      });
+      if (!isCurrent()) return;
 
       setResult({
         advice: raw.advice,
@@ -162,8 +178,11 @@ export default function usePipeline(): UsePipelineReturn {
     } catch (err: any) {
       const message = err?.message || 'Something went wrong. Please try again.';
       logError(`Cycle failed: ${message}`);
+      if (!isCurrent()) return;
       setErrorMessage(message);
       setStatus('error');
+    } finally {
+      if (isCurrent()) isBusy.current = false;
     }
   }, [status, mode]);
 
@@ -171,11 +190,15 @@ export default function usePipeline(): UsePipelineReturn {
   const askProactive = useCallback(() => runCycle(true), [runCycle]);
 
   const testCamera = useCallback(async () => {
-    if (status !== 'ready') return;
+    if (status !== 'ready' || isBusy.current) return;
+    isBusy.current = true;
+    const id = ++cycleId.current;
+    const isCurrent = () => cycleId.current === id;
     setErrorMessage('');
     setStatus('capturing');
     try {
       const frame = await DATSDKManager.captureFrame();
+      if (!isCurrent()) return;
       if (frame.isMock) {
         DiagnosticsLog.add('Simulated glasses are in use — no real photo to show (USE_MOCK_DEVICE=true).', {
           level: 'warn',
@@ -188,8 +211,11 @@ export default function usePipeline(): UsePipelineReturn {
     } catch (err: any) {
       const message = err?.message || 'Could not take a photo.';
       logError(`Test photo failed: ${message}`);
+      if (!isCurrent()) return;
       setErrorMessage(message);
       setStatus('error');
+    } finally {
+      if (isCurrent()) isBusy.current = false;
     }
   }, [status]);
 

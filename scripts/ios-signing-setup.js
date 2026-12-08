@@ -60,7 +60,9 @@ function readEnvFile(file) {
   const out = {};
   for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
     const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
-    if (m) out[m[1]] = m[2].replace(/^["']|["']$/g, '');
+    const value = m ? m[2].trim().replace(/^["']|["']$/g, '') : '';
+    // .env.example placeholders (your_openai_api_key_here) count as missing.
+    if (m && !/^your_.*_here$/.test(value)) out[m[1]] = value;
   }
   return out;
 }

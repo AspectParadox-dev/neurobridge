@@ -9,6 +9,7 @@
  * JS side: src/services/BluetoothAudioManager.js
  *   startRecording() → absolute path of the .m4a being written
  *   stopRecording()  → same path, once the file is finalised
+ *   deleteRecording(path) → removes it; recordings are never kept after transcription
  */
 
 import AVFoundation
@@ -17,6 +18,8 @@ import React
 
 @objc(BluetoothAudioNativeModule)
 final class BluetoothAudioNativeModule: NSObject {
+  private static let filePrefix = "neurobridge_question_"
+
   private var recorder: AVAudioRecorder?
   private var currentURL: URL?
   private var startedAt: Date?
@@ -45,14 +48,20 @@ final class BluetoothAudioNativeModule: NSObject {
         )
         try session.setActive(true)
 
-        var source = "phone microphone (no Bluetooth microphone found)"
         if let glassesInput = session.availableInputs?.first(where: { $0.portType == .bluetoothHFP }) {
-          try session.setPreferredInput(glassesInput)
-          source = "Bluetooth microphone: \(glassesInput.portName)"
+          try? session.setPreferredInput(glassesInput)
+          // The hands-free link takes a moment to open; recording earlier loses the first words.
+          for _ in 0..<20 where session.currentRoute.inputs.first?.portType != .bluetoothHFP {
+            try await Task.sleep(nanoseconds: 100_000_000)
+          }
         }
+        let input = session.currentRoute.inputs.first
+        let source = input?.portType == .bluetoothHFP
+          ? "Bluetooth microphone: \(input?.portName ?? "glasses")"
+          : "phone microphone (no Bluetooth microphone in use)"
 
         let url = FileManager.default.temporaryDirectory
-          .appendingPathComponent("neurobridge_question_\(Int(Date().timeIntervalSince1970 * 1000)).m4a")
+          .appendingPathComponent("\(Self.filePrefix)\(Int(Date().timeIntervalSince1970 * 1000)).m4a")
         let settings: [String: Any] = [
           AVFormatIDKey: kAudioFormatMPEG4AAC,
           AVSampleRateKey: 16_000,
@@ -95,6 +104,25 @@ final class BluetoothAudioNativeModule: NSObject {
       let tenths = (seconds * 10).rounded() / 10
       GlassesSession.shared.log("Recorded \(tenths) s of audio (\(bytes / 1024) KB)")
       resolve(url.path)
+    }
+  }
+
+  @objc(deleteRecording:resolver:rejecter:)
+  func deleteRecording(
+    _ path: String,
+    resolver resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    let url = URL(fileURLWithPath: path)
+    guard url.lastPathComponent.hasPrefix(Self.filePrefix) else {
+      reject("DELETE_FAILED", "Not a NeuroBridge recording.", nil)
+      return
+    }
+    do {
+      try FileManager.default.removeItem(at: url)
+      resolve(nil)
+    } catch {
+      reject("DELETE_FAILED", error.localizedDescription, error)
     }
   }
 }

@@ -3,19 +3,16 @@
  *
  * Records audio from the Meta glasses microphone via Bluetooth.
  *
- * Real mode: delegates to BluetoothAudioNativeModule — a native module you
- * implement per platform:
- *   iOS:     AVAudioSession + AVAudioRecorder, routed to HFP/A2DP Bluetooth input
- *   Android: AudioRecord with VOICE_COMMUNICATION source over Bluetooth SCO
+ * Real mode: delegates to BluetoothAudioNativeModule.
+ *   iOS:     ios/NeuroBridgeApp/BluetoothAudioNativeModule.swift
+ *   Android: not built yet (AudioRecord with VOICE_COMMUNICATION source over Bluetooth SCO)
  *
  * Mock mode: simulates a recording session without real audio.
  * The returned path can point to a bundled test audio file for Whisper integration tests.
- *
- * Note: BluetoothAudioNativeModule is a Phase 1 stub interface. The native
- * implementation is required before testing on real hardware.
  */
 
 import { NativeModules, Platform } from 'react-native';
+import DiagnosticsLog from '../utils/DiagnosticsLog';
 import { USE_MOCK_DEVICE } from '../config';
 
 // Default mock audio path — place a real m4a file here for STT integration tests.
@@ -74,19 +71,44 @@ class BluetoothAudioManager {
       return null;
     }
 
+    this._isRecording = false;
+    const path = this._currentPath;
+
     if (USE_MOCK_DEVICE) {
-      this._isRecording = false;
-      const path = this._currentPath;
       console.log(`[Audio Mock] Recording stopped → ${path}`);
       return path;
     }
 
     const { BluetoothAudioNativeModule } = NativeModules;
     await BluetoothAudioNativeModule.stopRecording();
-    this._isRecording = false;
-    const path = this._currentPath;
     console.log(`[Audio] Recording stopped → ${path}`);
     return path;
+  }
+
+  /**
+   * Deletes a finished recording. The user's voice is never kept after transcription.
+   */
+  async deleteRecording(path) {
+    if (USE_MOCK_DEVICE || !path) return;
+    try {
+      await NativeModules.BluetoothAudioNativeModule.deleteRecording(path);
+    } catch (err) {
+      DiagnosticsLog.add(`Couldn't delete the recording: ${err.message}`, { level: 'warn', source: 'pipeline' });
+    }
+  }
+
+  /**
+   * Turns the microphone off and throws the audio away. Safe to call at any time.
+   */
+  async discardRecording() {
+    if (!this._isRecording) return;
+    const path = this._currentPath;
+    try {
+      await this.stopRecording();
+    } catch (err) {
+      DiagnosticsLog.add(`Couldn't stop the microphone: ${err.message}`, { level: 'error', source: 'pipeline' });
+    }
+    await this.deleteRecording(path);
   }
 
   get isRecording() {

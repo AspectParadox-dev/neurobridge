@@ -31,6 +31,7 @@ const note = (message, level = 'info') => DiagnosticsLog.add(message, { level, s
 class NeuroBridgePipeline {
   constructor() {
     this.isRunning = false;
+    this._connectionId = 0;
     this._stateLoggerAttached = false;
   }
 
@@ -61,6 +62,7 @@ class NeuroBridgePipeline {
       });
     }
 
+    this._connectionId += 1;
     this.isRunning = true;
     console.log(`[Pipeline] Ready. (init took ${Date.now() - t0} ms)`);
     note(`Glasses ready (connecting took ${Date.now() - t0} ms)`);
@@ -81,6 +83,8 @@ class NeuroBridgePipeline {
    *                                               Claude infers what to say from the scene alone.
    *                                               transcription will be null in the return value.
    * @param {boolean} [options.agentMode]        - When true, NeuroBridgeAgent picks the mode itself.
+   * @param {function} [options.onPhase]         - Called with 'listening' once the microphone is
+   *                                               recording, then 'processing' when it's off.
    *
    * @returns {Promise<{
    *   frame: { base64: string, timestamp: number, frameIndex: number, isMock: boolean },
@@ -97,6 +101,7 @@ class NeuroBridgePipeline {
     mode = 'scene',
     proactive = false,
     agentMode = false,
+    onPhase = () => {},
   } = {}) {
     if (!this.isRunning) {
       throw new Error('Pipeline not started. Call start() first.');
@@ -106,23 +111,53 @@ class NeuroBridgePipeline {
     note(`Cycle started (${proactive ? 'proactive' : 'question'}, ${agentMode ? 'agent' : mode} mode)`);
     const t0 = Date.now();
 
+    // Disconnecting mid-cycle must not lead to a later Claude call or speech.
+    const connectionId = this._connectionId;
+    const assertConnected = () => {
+      if (!this.isRunning || this._connectionId !== connectionId) {
+        throw new Error('Glasses disconnected before the answer was ready.');
+      }
+    };
+
     // ── Phase 1: Capture + STT ────────────────────────────────────────────────
 
     // In proactive mode the frame is captured but audio recording is skipped —
     // Claude receives only the visual input and decides what to say on its own.
-    const [frame] = await Promise.all([
+    // allSettled, not all: if the photo fails, the microphone may still be starting and
+    // has to be turned off again.
+    const [photo, recording] = await Promise.allSettled([
       DATSDKManager.captureFrame(),
       proactive ? Promise.resolve() : BluetoothAudioManager.startRecording(),
     ]);
+    const failed = [photo, recording].find(r => r.status === 'rejected');
+    if (failed) {
+      await BluetoothAudioManager.discardRecording();
+      throw failed.reason;
+    }
+    const frame = photo.value;
 
     let transcription = null;
     if (!proactive) {
-      await this._delay(recordingDuration);
-      const audioPath = await BluetoothAudioManager.stopRecording();
-      transcription = USE_MOCK_DEVICE
-        ? await WhisperSTTService.transcribeMock(mockTranscription)
-        : await WhisperSTTService.transcribe(audioPath);
+      try {
+        assertConnected();
+        onPhase('listening');
+        await this._delay(recordingDuration);
+        assertConnected();
+      } catch (err) {
+        await BluetoothAudioManager.discardRecording();
+        throw err;
+      }
+      onPhase('processing');
+      try {
+        await BluetoothAudioManager.stopRecording();
+        transcription = USE_MOCK_DEVICE
+          ? await WhisperSTTService.transcribeMock(mockTranscription)
+          : await WhisperSTTService.transcribe(recording.value);
+      } finally {
+        await BluetoothAudioManager.deleteRecording(recording.value);
+      }
     }
+    assertConnected();
 
     const t1 = Date.now();
     console.log(`[Pipeline] Phase 1 complete in ${t1 - t0} ms.`);
@@ -151,6 +186,7 @@ class NeuroBridgePipeline {
     const { advice, urgency, followup } = await ClaudeService.query({ frame, transcription, mode });
     const t2 = Date.now();
     note(`Claude answered in ${t2 - t1} ms (urgency: ${urgency})`);
+    assertConnected();
 
     // ── Phase 3: TTS ──────────────────────────────────────────────────────────
 
@@ -181,8 +217,9 @@ class NeuroBridgePipeline {
       console.log('[Pipeline] stop() called but pipeline was not running — no-op.');
       return;
     }
-    await DATSDKManager.stopVideoStream();
     this.isRunning = false;
+    await BluetoothAudioManager.discardRecording();
+    await DATSDKManager.stopVideoStream();
     console.log('[Pipeline] Stopped.');
   }
 

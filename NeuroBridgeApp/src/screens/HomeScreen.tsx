@@ -251,7 +251,7 @@ export default function HomeScreen() {
                 : status === 'listening'
                 ? 'Listening — speak your question…'
                 : status === 'capturing'
-                ? 'Taking a photo with your glasses…'
+                ? 'Getting your glasses ready…'
                 : 'Analysing with Claude…'}
             </Text>
           </View>
@@ -262,7 +262,7 @@ export default function HomeScreen() {
           <View style={styles.errorCard}>
             <Text style={styles.errorText}>{errorMessage}</Text>
             <Text style={styles.errorSub}>
-              {connected ? 'Retrying automatically…' : 'Tap Connect Glasses to try again. Details are in Diagnostics below.'}
+              {connected ? 'You can try again in a moment.' : 'Tap Connect Glasses to try again. Details are in Diagnostics below.'}
             </Text>
           </View>
         ) : null}

@@ -54,18 +54,31 @@ final class GlassesSession {
 
   private var configured = false
   private var registrationState: RegistrationState?
+  /// Set when the Meta AI app returns with an error, so the approval wait can end early.
+  private var registrationFailure: String?
   private var deviceIds: [DeviceIdentifier] = []
+  /// Kept for the app's lifetime: a new selector needs time to find the glasses.
+  private var deviceSelector: AutoDeviceSelector?
+  private var activeDeviceId: DeviceIdentifier?
   private var connectionState = "DISCONNECTED"
   private var monitorTasks: [Task<Void, Never>] = []
 
   private var deviceSession: DeviceSession?
+  /// Bumped for every new session so a late "stopped" from an old one is ignored.
+  private var sessionGeneration = 0
   private var camera: MWDATCamera.Camera?
   /// Bumped for every new camera so late events from an old stream are ignored.
   private var cameraGeneration = 0
   private var sessionState: DeviceSessionState = .idle
   private var streamState: StreamState = .stopped
-  private let sessionTokens = ListenerTokenBag()
-  private let streamTokens = ListenerTokenBag()
+  /// A new stream reports "stopped" before it starts; only a stop after activity is a real one.
+  private var streamSawActivity = false
+  /// True once connect() has finished, until the session ends.
+  private var cameraLive = false
+  private var lastGlassesError: String?
+  // Replaced on teardown: clear() may finish later and must not cancel the next session's listeners.
+  private var sessionTokens = ListenerTokenBag()
+  private var streamTokens = ListenerTokenBag()
 
   private let frameFlag = FrameRequestFlag()
   private let firstFrameFlag = FrameRequestFlag()
@@ -85,14 +98,17 @@ final class GlassesSession {
       configured = true
       log("Meta glasses SDK configured")
     } catch {
-      log("Meta glasses SDK failed to configure: \(error)", level: "error")
+      log("Meta glasses SDK failed to configure: \(error.localizedDescription)", level: "error")
       return
     }
 
     let wearables = Wearables.shared
     registrationState = wearables.registrationState
     deviceIds = wearables.devices
-    log("Registration with Meta AI: \(wearables.registrationState)")
+    let selector = AutoDeviceSelector(wearables: wearables)
+    deviceSelector = selector
+    activeDeviceId = selector.activeDevice
+    log("Registration with Meta AI: \(wearables.registrationState.description)")
 
     monitorTasks.append(Task { [weak self] in
       for await state in wearables.registrationStateStream() {
@@ -102,6 +118,11 @@ final class GlassesSession {
     monitorTasks.append(Task { [weak self] in
       for await ids in wearables.devicesStream() {
         self?.handleDevices(ids)
+      }
+    })
+    monitorTasks.append(Task { [weak self] in
+      for await id in selector.activeDeviceStream() {
+        self?.handleActiveDevice(id)
       }
     })
     updateConnectionState()
@@ -120,7 +141,8 @@ final class GlassesSession {
       do {
         _ = try await Wearables.shared.handleUrl(url)
       } catch {
-        self.log("Meta AI callback failed: \(error)", level: "error")
+        self.registrationFailure = error.localizedDescription
+        self.log("Meta AI callback failed: \(error.localizedDescription)", level: "error")
       }
     }
     return true
@@ -142,15 +164,23 @@ final class GlassesSession {
     if isRegistered { return }
 
     log("Opening the Meta AI app so you can approve NeuroBridge…")
+    registrationFailure = nil
     do {
       try await Wearables.shared.startRegistration()
     } catch {
-      // "Already registered" also lands here; the state check below sorts it out.
-      log("Registration request returned: \(error)", level: "warn")
+      log("Registration request returned: \(error.localizedDescription)", level: "warn")
+      // Any other error means the Meta AI app never opened, so there is no approval to wait for.
+      guard let registrationError = error as? RegistrationError, registrationError == .alreadyRegistered else {
+        throw GlassesError("Couldn't register with the Meta AI app: \(error.localizedDescription)")
+      }
     }
 
     try await waitUntil(timeout: 120, what: "approval in the Meta AI app") {
-      self.isRegistered
+      if self.isRegistered { return true }
+      if let failure = self.registrationFailure {
+        throw GlassesError("The Meta AI app didn't approve NeuroBridge: \(failure)")
+      }
+      return false
     }
     log("NeuroBridge is approved in the Meta AI app")
   }
@@ -160,33 +190,39 @@ final class GlassesSession {
   /// Starts a device session and the camera stream. Safe to call when already streaming.
   func connect() async throws {
     try await ensureRegistered()
-    if deviceSession != nil, streamState == .streaming { return }
+    if cameraLive, streamState == .streaming { return }
     if deviceSession != nil { disconnect() }
 
     let wearables = Wearables.shared
-    if wearables.devices.isEmpty {
+    guard let selector = deviceSelector else {
+      throw GlassesError("The Meta glasses SDK didn't start. Check the diagnostics log.")
+    }
+    if selector.activeDevice == nil {
       log("Waiting for glasses — power them on and unfold them…")
-      try await waitUntil(timeout: 20, what: "glasses to become available") {
-        !Wearables.shared.devices.isEmpty
+      try await waitUntil(timeout: 20, what: "your glasses. Check they're on, unfolded and connected in the Meta AI app") {
+        selector.activeDevice != nil
       }
     }
 
     // 1. Device session
     let session: DeviceSession
     do {
-      session = try wearables.createSession(deviceSelector: AutoDeviceSelector(wearables: wearables))
+      session = try wearables.createSession(deviceSelector: selector)
     } catch {
       throw GlassesError("Couldn't create a session with the glasses: \(error.localizedDescription)")
     }
     deviceSession = session
-    // Events are tagged with the session they came from: a late "stopped" from a previous
-    // session must not tear down the one that replaced it.
-    let sessionID = ObjectIdentifier(session)
+    sessionGeneration += 1
+    let generation = sessionGeneration
+    // The previous session may have left this at .stopped, which would fail the wait below.
+    sessionState = .idle
+    lastGlassesError = nil
     session.statePublisher.listen { [weak self] state in
-      Task { @MainActor in self?.handleSessionState(state, from: sessionID) }
+      Task { @MainActor in self?.handleSessionState(state, generation: generation) }
     }.store(in: sessionTokens)
     session.errorPublisher.listen { [weak self] error in
-      Task { @MainActor in self?.log("Glasses session error: \(error.localizedDescription)", level: "error") }
+      let message = error.localizedDescription
+      Task { @MainActor in self?.noteError("Glasses session error", message) }
     }.store(in: sessionTokens)
 
     log("Starting glasses session…")
@@ -196,15 +232,7 @@ final class GlassesSession {
       disconnect()
       throw GlassesError("Glasses session failed to start: \(error.localizedDescription)")
     }
-    do {
-      try await waitUntil(timeout: 20, what: "the glasses session to start") {
-        if self.sessionState == .stopped { throw GlassesError("The glasses session stopped while starting.") }
-        return self.sessionState == .started
-      }
-    } catch {
-      disconnect()
-      throw error
-    }
+    try await waitForSessionStarted()
 
     // 2. Camera permission (granted inside the Meta AI app)
     do {
@@ -223,6 +251,9 @@ final class GlassesSession {
       throw GlassesError("Camera permission check failed: \(error.localizedDescription)")
     }
 
+    // The session can pause or stop while the Meta AI app is in front.
+    try await waitForSessionStarted()
+
     // 3. Camera stream (runs over a direct Wi-Fi link to the glasses)
     let config = StreamConfiguration(videoCodec: .raw, resolution: .medium, frameRate: 15)
     let newCamera: MWDATCamera.Camera
@@ -240,6 +271,7 @@ final class GlassesSession {
     }
     camera = newCamera
     cameraGeneration += 1
+    streamSawActivity = false
     attachStreamListeners(newCamera.stream, generation: cameraGeneration)
 
     log("Starting camera stream…")
@@ -253,22 +285,59 @@ final class GlassesSession {
       }
     } catch {
       disconnect()
-      throw error
+      throw withReason(error)
     }
+    cameraLive = true
     log("Glasses camera is live")
   }
 
+  private func waitForSessionStarted() async throws {
+    do {
+      try await waitUntil(timeout: 20, what: "the glasses session to start") {
+        if self.sessionState == .stopped || self.deviceSession == nil {
+          throw GlassesError("The glasses session stopped while starting.")
+        }
+        return self.sessionState == .started
+      }
+    } catch {
+      disconnect()
+      throw withReason(error)
+    }
+  }
+
   func disconnect() {
+    guard deviceSession != nil || camera != nil else { return }
+    let oldCamera = camera
+    let oldSession = deviceSession
+    releaseSession()
+    oldCamera?.stop()
+    oldSession?.stop()
+    log("Disconnected from glasses")
+  }
+
+  private func releaseSession() {
     failPending()
     streamTokens.clear()
-    camera?.stop()
-    camera = nil
-    streamState = .stopped
-    deviceSession?.stop()
+    streamTokens = ListenerTokenBag()
     sessionTokens.clear()
+    sessionTokens = ListenerTokenBag()
+    camera = nil
+    cameraLive = false
+    streamState = .stopped
     deviceSession = nil
     sessionState = .idle
-    log("Disconnected from glasses")
+  }
+
+  private func noteError(_ prefix: String, _ message: String) {
+    lastGlassesError = message
+    log("\(prefix): \(message)", level: "error")
+  }
+
+  /// Adds the SDK's own explanation (battery low, glasses folded, ...) to a generic failure.
+  private func withReason(_ error: Error) -> GlassesError {
+    let message = error.localizedDescription
+    guard let reason = lastGlassesError else { return GlassesError(message) }
+    return GlassesError("\(message) \(reason)")
   }
 
   // MARK: - Capture
@@ -291,21 +360,40 @@ final class GlassesSession {
       log("No video frame within 2 s — trying a still photo", level: "warn")
       if let data = await stillPhoto(timeout: 10.0) { image = UIImage(data: data) }
     }
-    guard let image, let jpeg = image.jpegData(compressionQuality: 0.7) else {
+    guard let original = image else {
       throw GlassesError("Couldn't get a picture from the glasses camera.")
+    }
+    let photo = Self.sizedForUpload(original)
+    guard let jpeg = photo.jpegData(compressionQuality: 0.7) else {
+      throw GlassesError("Couldn't convert the glasses picture to a JPEG.")
     }
 
     frameIndex += 1
     let ms = Int(Date().timeIntervalSince(started) * 1000)
-    log("Captured photo \(Int(image.size.width))×\(Int(image.size.height)), \(jpeg.count / 1024) KB in \(ms) ms")
+    log("Captured photo \(Int(photo.size.width))×\(Int(photo.size.height)), \(jpeg.count / 1024) KB in \(ms) ms")
     return [
       "base64": jpeg.base64EncodedString(),
       "timestamp": Date().timeIntervalSince1970 * 1000,
       "frameIndex": frameIndex,
       "isMock": false,
-      "width": Int(image.size.width),
-      "height": Int(image.size.height),
+      "width": Int(photo.size.width),
+      "height": Int(photo.size.height),
     ]
+  }
+
+  /// Still photos can be 12 MP, which is slow to upload and can exceed Claude's image size limit.
+  private static func sizedForUpload(_ image: UIImage) -> UIImage {
+    let maxSide: CGFloat = 1568
+    let width = image.size.width * image.scale
+    let height = image.size.height * image.scale
+    guard max(width, height) > maxSide else { return image }
+    let factor = maxSide / max(width, height)
+    let size = CGSize(width: (width * factor).rounded(), height: (height * factor).rounded())
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+      image.draw(in: CGRect(origin: .zero, size: size))
+    }
   }
 
   private func nextFrame(timeout: TimeInterval) async -> UIImage? {
@@ -378,7 +466,8 @@ final class GlassesSession {
     }.store(in: streamTokens)
 
     stream.errorPublisher.listen { [weak self] error in
-      Task { @MainActor in self?.log("Camera error: \(error.localizedDescription)", level: "error") }
+      let message = error.localizedDescription
+      Task { @MainActor in self?.noteError("Camera error", message) }
     }.store(in: streamTokens)
 
     // Runs off the main thread for every frame; only converts a frame when one was requested.
@@ -398,33 +487,34 @@ final class GlassesSession {
     }.store(in: streamTokens)
   }
 
-  private func handleSessionState(_ state: DeviceSessionState, from sessionID: ObjectIdentifier) {
-    guard let current = deviceSession, ObjectIdentifier(current) == sessionID else { return }
+  private func handleSessionState(_ state: DeviceSessionState, generation: Int) {
+    guard deviceSession != nil, generation == sessionGeneration else { return }
     sessionState = state
-    log("Glasses session: \(state)")
+    log("Glasses session: \(state.description)")
     if state == .stopped {
-      failPending()
-      streamTokens.clear()
-      camera = nil
-      streamState = .stopped
-      sessionTokens.clear()
-      deviceSession = nil
+      releaseSession()
       emit("onConnectionStateChange", ["state": "SESSION_STOPPED", "timestamp": nowMs()])
     }
   }
 
   private func handleStreamState(_ state: StreamState, generation: Int) {
     guard camera != nil, generation == cameraGeneration else { return }
+    if state == .stopped && !streamSawActivity { return }
+    streamSawActivity = true
     streamState = state
     log("Camera stream: \(describe(state))")
-    if state == .stopped {
-      failPending()
+    guard state == .stopped else { return }
+    failPending()
+    // While connecting, connect() reports the failure itself.
+    if cameraLive {
+      disconnect()
+      emit("onConnectionStateChange", ["state": "SESSION_STOPPED", "timestamp": nowMs()])
     }
   }
 
   private func handleRegistration(_ state: RegistrationState) {
     registrationState = state
-    log("Registration with Meta AI: \(state)")
+    log("Registration with Meta AI: \(state.description)")
     updateConnectionState()
   }
 
@@ -434,16 +524,23 @@ final class GlassesSession {
       log("No glasses available")
     } else {
       let names = ids.map { Wearables.shared.deviceForIdentifier($0)?.nameOrId() ?? $0 }
-      log("Glasses available: \(names.joined(separator: ", "))")
+      log("Glasses known to Meta AI: \(names.joined(separator: ", "))")
     }
+  }
+
+  private func handleActiveDevice(_ id: DeviceIdentifier?) {
+    activeDeviceId = id
+    log(id == nil ? "Glasses are off, folded or out of range" : "Glasses are on and reachable")
     updateConnectionState()
   }
 
-  /// CONNECTED means "approved and glasses available", which is when the app may auto-connect.
+  /// CONNECTED means "approved and glasses reachable", which is when the app may auto-connect.
   private func updateConnectionState() {
-    let next = (isRegistered && !deviceIds.isEmpty) ? "CONNECTED" : "DISCONNECTED"
+    let next = (isRegistered && activeDeviceId != nil) ? "CONNECTED" : "DISCONNECTED"
     guard next != connectionState else { return }
     connectionState = next
+    // A running session reports its own end (SESSION_STOPPED); a brief dropout must not kill it.
+    if next == "DISCONNECTED" && deviceSession != nil { return }
     emit("onConnectionStateChange", ["state": next, "timestamp": nowMs()])
   }
 
@@ -453,9 +550,9 @@ final class GlassesSession {
     [
       "configured": configured,
       "registered": isRegistered,
-      "registrationState": registrationState.map { "\($0)" } ?? "unknown",
+      "registrationState": registrationState?.description ?? "unknown",
       "devices": deviceIds.count,
-      "sessionState": "\(sessionState)",
+      "sessionState": sessionState.description,
       "streamState": describe(streamState),
       "connectionState": connectionState,
     ]
@@ -497,12 +594,15 @@ final class GlassesSession {
     what: String,
     _ condition: @MainActor () throws -> Bool
   ) async throws {
-    let deadline = Date().addingTimeInterval(timeout)
+    // Counts polls, not clock time: iOS suspends the app while the Meta AI app is in front,
+    // and that time must not use up the timeout.
+    var waited: TimeInterval = 0
     while !(try condition()) {
-      if Date() > deadline {
+      if waited >= timeout {
         throw GlassesError("Timed out waiting for \(what).")
       }
       try await Task.sleep(nanoseconds: 250_000_000)
+      waited += 0.25
     }
   }
 }

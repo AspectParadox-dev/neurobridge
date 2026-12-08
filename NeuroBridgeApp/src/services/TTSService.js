@@ -30,6 +30,10 @@ const URGENCY_PREFIX = {
   high: 'Important: ',
 };
 
+// If iOS never reports the end of a sentence (a phone call can do this), stop waiting for it.
+const SPEECH_TIMEOUT_BASE_MS = 10_000;
+const SPEECH_TIMEOUT_PER_CHAR_MS = 150;
+
 class TTSService {
   /**
    * Speaks the advice aloud with urgency-aware rate and prefix.
@@ -62,7 +66,7 @@ class TTSService {
         return this._mockSpeak({ spokenText, urgency: safeUrgency, rate, followup: safeFollowup });
       }
 
-      return this._realSpeak({ spokenText, urgency: safeUrgency, rate, followup: safeFollowup });
+      return await this._realSpeak({ spokenText, urgency: safeUrgency, rate, followup: safeFollowup });
     } catch (err) {
       console.error(`[TTSService] speak() failed: ${err.message}`);
       return {
@@ -102,11 +106,11 @@ class TTSService {
     // React Native on real device — delegate to native module.
     // Each call resolves when that sentence has finished playing.
     const t0 = Date.now();
-    await TTSNativeModule.speak({ text: spokenText, rate, urgency });
+    await this._nativeSpeak(TTSNativeModule, { text: spokenText, rate, urgency });
     const followupSpoken = followup.length > 0;
     if (followupSpoken) {
       // The suggested next question is spoken calmly regardless of the advice's urgency.
-      await TTSNativeModule.speak({ text: followup, rate: URGENCY_RATE.low, urgency: 'low' });
+      await this._nativeSpeak(TTSNativeModule, { text: followup, rate: URGENCY_RATE.low, urgency: 'low' });
     }
 
     const output = { spokenText, urgency, rate, durationMs: Date.now() - t0, followupSpoken };
@@ -114,8 +118,23 @@ class TTSService {
     return output;
   }
 
+  async _nativeSpeak(nativeModule, sentence) {
+    const limit = SPEECH_TIMEOUT_BASE_MS + sentence.text.length * SPEECH_TIMEOUT_PER_CHAR_MS;
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`no end-of-speech signal after ${limit} ms`)), limit);
+    });
+    try {
+      await Promise.race([nativeModule.speak(sentence), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   _windowsSpeak({ spokenText, urgency, rate, followup }) {
-    const { spawnSync } = require('child_process');
+    // module.require, not require: Metro resolves every plain require() when it builds the
+    // iPhone bundle, and child_process doesn't exist there.
+    const { spawnSync } = module.require('child_process');
 
     // Map app rate (1.0 / 1.15 / 1.3) to Windows TTS rate (-10 to 10, 0=normal)
     const windowsRate = rate <= 1.0 ? 0 : rate <= 1.15 ? 2 : 4;
@@ -123,7 +142,7 @@ class TTSService {
 
     const speak = (text) => {
       // Base64-encode to avoid quote escaping issues with arbitrary text
-      const b64 = Buffer.from(text, 'utf-8').toString('base64');
+      const b64 = global.Buffer.from(text, 'utf-8').toString('base64');
       const psCmd = [
         'Add-Type -AssemblyName System.Speech',
         '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer',

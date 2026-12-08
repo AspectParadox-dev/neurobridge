@@ -21,7 +21,7 @@ echo Node.js found.
 REM ── Step 1: Init React Native project ────────────────────────────────────────
 
 echo.
-echo [1/4] Initialising React Native project...
+echo [1/3] Initialising React Native project...
 
 if exist "NeuroBridgeApp\" (
   echo NeuroBridgeApp\ already exists — skipping init.
@@ -35,14 +35,14 @@ if %ERRORLEVEL% neq 0 (
   exit /b 1
 )
 
-REM ── Step 2: Install extra dependencies ───────────────────────────────────────
+REM ── Step 2: Install dependencies ───────────────────────────────────────
 
 :install_deps
 echo.
-echo [2/4] Installing extra dependencies...
+echo [2/3] Installing dependencies...
 
 cd NeuroBridgeApp
-call npm install axios react-native-config react-native-fs
+call npm install
 if %ERRORLEVEL% neq 0 (
   echo ERROR: npm install failed.
   cd ..
@@ -51,26 +51,10 @@ if %ERRORLEVEL% neq 0 (
 )
 cd ..
 
-REM ── Step 3: Copy NeuroBridge source files ────────────────────────────────────
+REM ── Step 3: Environment file ──────────────────────────────────────────────────
 
 echo.
-echo [3/4] Copying source files...
-
-if not exist "NeuroBridgeApp\src\sdk"        mkdir "NeuroBridgeApp\src\sdk"
-if not exist "NeuroBridgeApp\src\services"   mkdir "NeuroBridgeApp\src\services"
-if not exist "NeuroBridgeApp\src\pipeline"   mkdir "NeuroBridgeApp\src\pipeline"
-if not exist "NeuroBridgeApp\src\__tests__"  mkdir "NeuroBridgeApp\src\__tests__"
-
-xcopy /Y "src\config.js"              "NeuroBridgeApp\src\"
-xcopy /Y "src\sdk\*"                  "NeuroBridgeApp\src\sdk\"
-xcopy /Y "src\services\*"             "NeuroBridgeApp\src\services\"
-xcopy /Y "src\pipeline\*"             "NeuroBridgeApp\src\pipeline\"
-xcopy /Y "src\__tests__\*"            "NeuroBridgeApp\src\__tests__\"
-
-REM ── Step 4: Environment file ──────────────────────────────────────────────────
-
-echo.
-echo [4/4] Setting up environment...
+echo [3/3] Setting up environment...
 
 if not exist "NeuroBridgeApp\.env" (
   copy ".env.example" "NeuroBridgeApp\.env"

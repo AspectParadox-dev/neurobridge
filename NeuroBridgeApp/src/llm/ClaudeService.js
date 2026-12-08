@@ -11,7 +11,7 @@
  *
  * Real mode (USE_MOCK_LLM=false):
  *   POSTs to https://api.anthropic.com/v1/messages using ANTHROPIC_API_KEY.
- *   Retries up to MAX_RETRIES times on transient errors (5xx, network failures).
+ *   Retries up to MAX_RETRIES times on transient errors (429, 5xx, network failures).
  *   Overloaded errors (529) are retried with exponential backoff.
  *
  * Output shape (always):
@@ -22,6 +22,7 @@ import axios from 'axios';
 import { ANTHROPIC_API_KEY, USE_MOCK_LLM } from '../config';
 import PromptBuilder from './PromptBuilder';
 import ResponseParser from './ResponseParser';
+import DiagnosticsLog from '../utils/DiagnosticsLog';
 
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 const ANTHROPIC_VERSION = '2023-06-01';
@@ -151,8 +152,8 @@ class ClaudeService {
 
     } catch (error) {
       const status = error.response?.status;
-      const isRetryable = !status || status >= 500; // network errors or 5xx
-      const isOverloaded = status === 529;
+      const isRetryable = !status || status === 429 || status >= 500; // network, rate limit or 5xx
+      const isOverloaded = status === 429 || status === 529;
 
       if (isRetryable && retriesLeft > 0) {
         const attempt = MAX_RETRIES - retriesLeft + 1;
@@ -163,7 +164,10 @@ class ClaudeService {
       }
 
       // Non-retryable or retries exhausted — return fallback so TTS always has something
-      console.error(`[Claude] Request failed after retries: ${error.message}`);
+      // The spoken fallback hides the cause, so it has to be visible in the Diagnostics panel.
+      const detail = error.response?.data?.error?.message || error.message;
+      console.error(`[Claude] Request failed after retries: ${detail}`);
+      DiagnosticsLog.add(`Claude request failed (${status ?? 'network'}): ${detail}`, { level: 'error', source: 'claude' });
       return ResponseParser.parse(null); // triggers fallback in parser
     }
   }

@@ -96,7 +96,8 @@ ANTHROPIC_API_KEY=your_key_here
 | 5 — Proactive | `npx jest src/__tests__/ProactiveInference.test.js` | No-question mode, concise-response word limits |
 | 6 — Agents | `npx jest src/__tests__/AgentOrchestrator.test.js` | RouterAgent, NeurotypicalityMetric, NeuroBridgeAgent, agent-mode pipeline |
 | 7 — iPhone bridge | `npx jest src/__tests__/NativeBridge.test.js` | Real-device JS path with the Swift modules stubbed: glasses SDK calls, on-device speech, Whisper file handling, diagnostics log |
-| **Total** | | **145 tests, 0 failures** |
+| 8 — Resilience | `npx jest src/__tests__/Resilience.test.js` | Failures and disconnects: microphone always off, recordings deleted, speech timeouts, screen state |
+| **Total** | | **158 tests, 0 failures** |
 
 **Live demo (real Claude + real speech):** double-click `tts_demo.bat`.
 

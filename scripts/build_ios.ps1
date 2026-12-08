@@ -29,9 +29,9 @@ if ($remote -notmatch 'https://(?<auth>[^@]+)@github\.com/(?<owner>[^/]+)/(?<rep
   Say 'Could not read a GitHub token from the git remote.' Red
   exit 1
 }
-$token = $Matches.auth
-if ($token -match ':') { $token = $token.Split(':')[-1] }
+# Read every part before the next -match, which overwrites $Matches.
 $api = "https://api.github.com/repos/$($Matches.owner)/$($Matches.repo)"
+$token = $Matches.auth.Split(':')[-1]
 $headers = @{
   Authorization = "Bearer $token"
   Accept = 'application/vnd.github+json'
@@ -50,8 +50,12 @@ if ($dirty) {
   Say 'Note: some files have changes that are not committed. The cloud build only sees committed code.' Yellow
 }
 Say 'Pushing to GitHub...' Cyan
+# git reports normal progress on stderr, which PowerShell 5.1 treats as fatal under 'Stop'.
+$ErrorActionPreference = 'Continue'
 git push origin main 2>&1 | ForEach-Object { Say "  $_" }
-if ($LASTEXITCODE -ne 0) { Say 'git push failed.' Red; exit 1 }
+$pushExit = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($pushExit -ne 0) { Say 'git push failed. If it mentions the token, run update_github_token.bat.' Red; exit 1 }
 $sha = (git rev-parse HEAD).Trim()
 
 # ── Decide the mode ─────────────────────────────────────────────────────────

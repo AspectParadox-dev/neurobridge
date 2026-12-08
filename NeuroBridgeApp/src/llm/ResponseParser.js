@@ -8,10 +8,13 @@
  *
  * Defensive handling:
  *  - Strips markdown code fences if the LLM wraps JSON in ```json ... ```
+ *  - Ignores any prose before or after the JSON object, and the case of "urgency"
  *  - Validates all required fields and urgency enum value
  *  - Falls back to a safe, calm advice object on any parse/validation failure
  *    (never surfaces a raw error to the user — the TTS must always have something to say)
  */
+
+import DiagnosticsLog from '../utils/DiagnosticsLog';
 
 const VALID_URGENCY = new Set(['low', 'medium', 'high']);
 
@@ -36,6 +39,9 @@ class ResponseParser {
       return this._validate(json);
     } catch (err) {
       console.warn(`[ResponseParser] Parse failed: ${err.message} — using fallback.`);
+      if (apiResponse) {
+        DiagnosticsLog.add(`Claude's reply couldn't be used: ${err.message}`, { level: 'error', source: 'claude' });
+      }
       return FALLBACK_RESPONSE;
     }
   }
@@ -56,8 +62,9 @@ class ResponseParser {
       .replace(/\s*```$/, '')
       .trim();
 
+    const object = cleaned.match(/\{[\s\S]*\}/);
     try {
-      return JSON.parse(cleaned);
+      return JSON.parse(object ? object[0] : cleaned);
     } catch {
       throw new Error(`Response is not valid JSON: ${cleaned.slice(0, 100)}`);
     }
@@ -67,13 +74,14 @@ class ResponseParser {
     if (typeof json.advice !== 'string' || !json.advice.trim()) {
       throw new Error('"advice" field is missing or empty.');
     }
-    if (!VALID_URGENCY.has(json.urgency)) {
+    const urgency = String(json.urgency).trim().toLowerCase();
+    if (!VALID_URGENCY.has(urgency)) {
       throw new Error(`"urgency" must be low|medium|high, got: ${json.urgency}`);
     }
 
     return {
       advice: json.advice.trim(),
-      urgency: json.urgency,
+      urgency,
       // followup is optional — default to empty string if missing
       followup: typeof json.followup === 'string' ? json.followup.trim() : '',
     };

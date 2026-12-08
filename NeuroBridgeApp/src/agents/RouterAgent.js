@@ -33,7 +33,7 @@ Modes:
 Output schema:
 { "mode": "scene" | "social", "reason": "one short phrase" }`;
 
-const SOCIAL_KEYWORDS = /\b(person|people|someone|face|expression|feel|feeling|upset|nervous|friendly|emotion|mood|awkward|conversation|talking|body language|eye contact|smile|angry|sad|confus|anxious|emotional|looks)\b/i;
+const SOCIAL_KEYWORDS = /\b(person|people|someone|face|expression|feel|feeling|upset|nervous|friendly|emotion|mood|awkward|conversation|talking|body language|eye contact|smile|angry|sad|confus\w*|anxious|emotional|looks)\b/i;
 
 class RouterAgent {
   /**
@@ -92,7 +92,7 @@ class RouterAgent {
       content.push({ type: 'text', text: 'No user question — proactive mode. Classify the scene.' });
     } else {
       // Q&A mode: the spoken question is enough context for routing.
-      content.push({ type: 'text', text: `User question: "${transcription.trim()}"` });
+      content.push({ type: 'text', text: `User question: "${transcription?.trim() || 'none'}"` });
     }
 
     const requestBody = {

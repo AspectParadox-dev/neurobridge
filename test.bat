@@ -22,7 +22,7 @@ echo   and (when in Q^&A mode) record the voice. Both go to Claude, which
 echo   replies with a calm spoken response through the glasses speaker --
 echo   like someone whispering guidance in their ear in real time.
 echo.
-echo   Suites 1-3 and 5-7 are fully offline -- no glasses or API keys needed:
+echo   Suites 1-3 and 5-9 are fully offline -- no glasses or API keys needed:
 echo   - The "photo" is a synthetic JPEG (stands in for the real camera)
 echo   - The "question" is a hardcoded string (stands in for real speech)
 echo   - The "Claude response" is a preset mock answer (no real API call)
@@ -34,7 +34,7 @@ echo =================================================================
 
 echo.
 echo -----------------------------------------------------------------
-echo   SUITE 1 of 8 -- Glasses Hardware (Phase 1)
+echo   SUITE 1 of 9 -- Glasses Hardware (Phase 1)
 echo -----------------------------------------------------------------
 echo   Simulates the Meta glasses connecting and capturing input.
 echo   INPUT:  nothing yet -- just the device turning on
@@ -70,7 +70,7 @@ call npx jest src/__tests__/MDKTestHarness.test.js --no-coverage --verbose --sil
 
 echo.
 echo -----------------------------------------------------------------
-echo   SUITE 2 of 8 -- Claude LLM Integration (Phase 2)
+echo   SUITE 2 of 9 -- Claude LLM Integration (Phase 2)
 echo -----------------------------------------------------------------
 echo   Takes the photo + question from Phase 1 and gets Claude's reply.
 echo   INPUT:  photo (base64 JPEG) + question text
@@ -117,7 +117,7 @@ call npx jest src/__tests__/Phase2LLM.test.js --no-coverage --verbose --silent 2
 
 echo.
 echo -----------------------------------------------------------------
-echo   SUITE 3 of 8 -- TTS Speaker Output (Phase 3)
+echo   SUITE 3 of 9 -- TTS Speaker Output (Phase 3)
 echo -----------------------------------------------------------------
 echo   Takes the advice object from Phase 2 and speaks it aloud through
 echo   the glasses speaker. Urgency controls the delivery -- how fast
@@ -165,7 +165,7 @@ call npx jest src/__tests__/Phase3TTS.test.js --no-coverage --verbose --silent 2
 
 echo.
 echo -----------------------------------------------------------------
-echo   SUITE 4 of 8 -- Live Demo: Real Claude + Real Speech
+echo   SUITE 4 of 9 -- Live Demo: Real Claude + Real Speech
 echo -----------------------------------------------------------------
 echo   This suite calls the actual Claude API and speaks the responses
 echo   aloud through your PC speakers using Windows TTS.
@@ -201,7 +201,7 @@ call npx jest src/__tests__/PipelineDemo.test.js --no-coverage --verbose 2>&1
 
 echo.
 echo -----------------------------------------------------------------
-echo   SUITE 5 of 8 -- Facial Expression Reading (Social Mode)
+echo   SUITE 5 of 9 -- Facial Expression Reading (Social Mode)
 echo -----------------------------------------------------------------
 echo   Tests the 'social' pipeline mode, which reads the facial
 echo   expression and body language of the person the user is looking
@@ -262,7 +262,7 @@ call npx jest src/__tests__/FacialExpression.test.js --no-coverage --verbose --s
 
 echo.
 echo -----------------------------------------------------------------
-echo   SUITE 6 of 8 -- Proactive Inference + Concise Responses
+echo   SUITE 6 of 9 -- Proactive Inference + Concise Responses
 echo -----------------------------------------------------------------
 echo   Tests two features added together:
 echo.
@@ -317,7 +317,7 @@ call npx jest src/__tests__/ProactiveInference.test.js --no-coverage --verbose -
 
 echo.
 echo -----------------------------------------------------------------
-echo   SUITE 7 of 8 -- Agentic Workflow
+echo   SUITE 7 of 9 -- Agentic Workflow
 echo -----------------------------------------------------------------
 echo   Tests the three-component agentic layer that replaces manual
 echo   mode selection with AI-driven routing and adds a quality check.
@@ -390,7 +390,7 @@ call npx jest src/__tests__/AgentOrchestrator.test.js --no-coverage --verbose --
 
 echo.
 echo -----------------------------------------------------------------
-echo   SUITE 8 of 8 -- iPhone Bridge (real glasses, Swift parts stubbed)
+echo   SUITE 8 of 9 -- iPhone Bridge (real glasses, Swift parts stubbed)
 echo -----------------------------------------------------------------
 echo   The Swift code that talks to the real glasses only runs on an
 echo   iPhone. This suite swaps it for stand-ins that behave the same
@@ -415,6 +415,23 @@ echo -----------------------------------------------------------------
 echo.
 
 call npx jest src/__tests__/NativeBridge.test.js --no-coverage --verbose --silent 2>&1
+
+echo.
+echo -----------------------------------------------------------------
+echo   SUITE 9 of 9 -- When Things Go Wrong
+echo -----------------------------------------------------------------
+echo   Example: you tap Disconnect while Claude is still thinking
+echo     Expected: nothing is spoken, the screen says Disconnected
+echo.
+echo   Tests (13 total):
+echo   [Microphone]  always turned off, recordings always deleted
+echo   [Speech]  a voice failure never freezes the app
+echo   [Claude replies]  "High" counts as high, real errors are logged
+echo   [App screen]  double taps, disconnecting, folding the glasses
+echo -----------------------------------------------------------------
+echo.
+
+call npx jest src/__tests__/Resilience.test.js --no-coverage --verbose --silent 2>&1
 
 echo.
 echo =================================================================

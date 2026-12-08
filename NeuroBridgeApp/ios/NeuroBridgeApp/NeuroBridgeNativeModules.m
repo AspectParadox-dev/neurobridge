@@ -7,9 +7,11 @@
 
 @interface RCT_EXTERN_MODULE(DATSDKNativeModule, RCTEventEmitter)
 
-RCT_EXTERN_REMAP_METHOD(initialize,
-                        initializeSDK:(RCTPromiseResolveBlock)resolve
-                        rejecter:(RCTPromiseRejectBlock)reject)
+// React Native has no public "extern + rename" macro, so this uses the one the others expand to.
+_RCT_EXTERN_REMAP_METHOD(initialize,
+                         initializeSDK:(RCTPromiseResolveBlock)resolve
+                         rejecter:(RCTPromiseRejectBlock)reject,
+                         NO)
 RCT_EXTERN_METHOD(startVideoStream:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(captureFrame:(RCTPromiseResolveBlock)resolve
@@ -28,6 +30,9 @@ RCT_EXTERN_METHOD(getLogs:(RCTPromiseResolveBlock)resolve
 RCT_EXTERN_METHOD(startRecording:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(stopRecording:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(deleteRecording:(NSString *)path
+                  resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
 @end
