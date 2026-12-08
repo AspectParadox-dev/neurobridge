@@ -136,6 +136,12 @@ if ($run.conclusion -eq 'success') {
   } else {
     Say 'SUCCESS - all tests passed and the iPhone app compiled.' Green
   }
+} elseif (-not ($jobs | Where-Object { $_.steps.Count -gt 0 })) {
+  # The job waited for a free Mac at GitHub and never got one, so nothing was built.
+  Say 'NO MAC WAS AVAILABLE - GitHub never started the build.' Yellow
+  Say 'Nothing is wrong with the code. Run build_ios.bat again, ideally in a few minutes.' Yellow
+  Say "Build page: $($run.html_url)"
+  exit 1
 } else {
   Say "BUILD FAILED ($($run.conclusion))" Red
   foreach ($job in $jobs) {
